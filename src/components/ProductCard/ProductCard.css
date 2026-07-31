@@ -200,6 +200,44 @@
   cursor: not-allowed;
 }
 
+/* زرّا السلة والشراء السريع جنباً إلى جنب */
+.product-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.product-buttons .add-to-cart-btn {
+  flex: 1;
+}
+
+.buy-now-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  background: #1a1a1a;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.3s ease;
+}
+
+.buy-now-btn:hover:not(:disabled) {
+  background: #000;
+  transform: translateY(-1px);
+}
+
+.buy-now-btn:disabled {
+  background: var(--gray);
+  cursor: not-allowed;
+}
+
 /* Responsive */
 @media (max-width: 768px) {
   .product-card {
@@ -262,14 +300,21 @@
     font-size: 15px;
   }
 
-  .add-to-cart-btn {
+  .add-to-cart-btn,
+  .buy-now-btn {
     padding: 8px;
     font-size: 12px;
     gap: 4px;
   }
 
-  .add-to-cart-btn svg {
+  .add-to-cart-btn svg,
+  .buy-now-btn svg {
     width: 16px;
     height: 16px;
+  }
+
+  /* المساحة ضيقة على الجوال — نُكدّس الزرين */
+  .product-buttons {
+    flex-direction: column;
   }
 }

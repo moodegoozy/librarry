@@ -435,6 +435,37 @@
   background: var(--success);
 }
 
+/* الشراء السريع — زر عرضه كامل تحت صف الإضافة للسلة */
+.buy-now-main {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 14px 28px;
+  font-size: 16px;
+  font-weight: 700;
+  font-family: inherit;
+  color: #fff;
+  background: #1a1a1a;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.buy-now-main:hover:not(:disabled) {
+  background: #000;
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+.buy-now-main:disabled {
+  background: var(--gray);
+  cursor: not-allowed;
+}
+
 /* Action Buttons */
 .action-buttons {
   display: flex;
@@ -957,7 +988,8 @@
     padding: 12px 0;
   }
 
-  .add-to-cart-main {
+  .add-to-cart-main,
+  .buy-now-main {
     padding: 12px;
     font-size: 14px;
   }

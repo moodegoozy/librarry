@@ -1,0 +1,149 @@
+.buynow-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  padding: 1rem;
+}
+
+.buynow-modal {
+  background: #fff;
+  border-radius: 16px;
+  width: 100%;
+  max-width: 440px;
+  max-height: 92vh;
+  overflow-y: auto;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  animation: buynow-in 0.2s ease;
+}
+
+@keyframes buynow-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.buynow-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.9rem 1.1rem;
+  border-bottom: 1px solid #eee;
+}
+
+.buynow-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 700;
+  color: #1a1a1a;
+}
+
+.buynow-close {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: #666;
+  display: flex;
+  padding: 4px;
+  border-radius: 6px;
+  transition: background 0.2s ease;
+}
+
+.buynow-close:hover {
+  background: #f2f2f2;
+  color: #000;
+}
+
+/* ملخص المنتج */
+.buynow-product {
+  display: flex;
+  gap: 0.85rem;
+  padding: 1rem 1.1rem;
+  border-bottom: 1px solid #f0f0f0;
+  background: #fafafa;
+}
+
+.buynow-product img {
+  width: 68px;
+  height: 68px;
+  object-fit: cover;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: #fff;
+}
+
+.buynow-product-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.buynow-product-info h4 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #1a1a1a;
+  line-height: 1.5;
+  /* اسم المنتج قد يكون طويلاً — نقصره لسطرين */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.buynow-variants {
+  font-size: 0.78rem;
+  color: #777;
+}
+
+.buynow-price-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: auto;
+}
+
+.buynow-price {
+  font-weight: 700;
+  color: var(--primary, #1a1a1a);
+}
+
+.buynow-qty {
+  font-size: 0.78rem;
+  color: #777;
+}
+
+.buynow-body {
+  padding: 1.1rem;
+}
+
+.buynow-proceeding {
+  text-align: center;
+  color: #666;
+  margin: 1rem 0;
+}
+
+@media (max-width: 480px) {
+  .buynow-overlay {
+    padding: 0;
+    align-items: flex-end;
+  }
+
+  .buynow-modal {
+    max-width: 100%;
+    border-radius: 16px 16px 0 0;
+    max-height: 95vh;
+  }
+}

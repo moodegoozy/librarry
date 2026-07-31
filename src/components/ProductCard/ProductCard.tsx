@@ -1,8 +1,9 @@
-import React from "react";
-import { Link } from "react-router-dom";
-import { ShoppingCart, Heart, Eye, Star } from "lucide-react";
+import React, { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { ShoppingCart, Heart, Eye, Star, Zap } from "lucide-react";
 import type { Product } from "../../types";
 import { useStore } from "../../store/useStore";
+import BuyNowModal from "../BuyNowModal/BuyNowModal";
 import "./ProductCard.css";
 import "./ProductCard.premium.css";
 
@@ -12,7 +13,18 @@ interface ProductCardProps {
 
 const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const { addToCart, toggleWishlist, isInWishlist, categories } = useStore();
+  const navigate = useNavigate();
+  const [showBuyNow, setShowBuyNow] = useState(false);
   const wishlisted = isInWishlist(product.id);
+
+  // المنتجات ذات الخيارات تحتاج اختياراً أولاً — نوجّه لصفحة المنتج
+  const handleBuyNow = () => {
+    if (product.hasVariants) {
+      navigate(`/product/${product.id}`);
+      return;
+    }
+    setShowBuyNow(true);
+  };
 
   const categoryName =
     categories.find((c) => c.id === product.category)?.name || product.category;
@@ -99,16 +111,30 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           )}
         </div>
 
-        {/* Add to Cart */}
-        <button
-          className="add-to-cart-btn"
-          onClick={() => addToCart(product)}
-          disabled={product.stock === 0}
-        >
-          <ShoppingCart size={18} />
-          <span>أضف للسلة</span>
-        </button>
+        {/* Add to Cart + Buy Now */}
+        <div className="product-buttons">
+          <button
+            className="add-to-cart-btn"
+            onClick={() => addToCart(product)}
+            disabled={product.stock === 0}
+          >
+            <ShoppingCart size={18} />
+            <span>أضف للسلة</span>
+          </button>
+          <button
+            className="buy-now-btn"
+            onClick={handleBuyNow}
+            disabled={product.stock === 0}
+          >
+            <Zap size={18} />
+            <span>اشترِ الآن</span>
+          </button>
+        </div>
       </div>
+
+      {showBuyNow && (
+        <BuyNowModal product={product} onClose={() => setShowBuyNow(false)} />
+      )}
     </div>
   );
 };

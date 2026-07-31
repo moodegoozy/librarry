@@ -16,9 +16,11 @@ import {
   Palette,
   Ruler,
   Loader,
+  Zap,
 } from "lucide-react";
 import { useStore } from "../../store/useStore";
 import ProductCard from "../../components/ProductCard/ProductCard";
+import BuyNowModal from "../../components/BuyNowModal/BuyNowModal";
 import "./ProductDetail.css";
 
 // تحويل HTML إلى نص عادي
@@ -49,6 +51,7 @@ const ProductDetail: React.FC = () => {
   >("description");
   const [addedToCart, setAddedToCart] = useState(false);
   const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>({});
+  const [showBuyNow, setShowBuyNow] = useState(false);
 
   const product = products.find((p) => p.id === id);
   const categoryName = product
@@ -133,6 +136,16 @@ const ProductDetail: React.FC = () => {
       setAddedToCart(true);
       setTimeout(() => setAddedToCart(false), 2000);
     }
+  };
+
+  // الشراء السريع — نفس شروط الإضافة للسلة، لكن يفتح نافذة التحقق مباشرة
+  const handleBuyNow = () => {
+    if (!product) return;
+    if (product.hasVariants && product.variantTypes && !allVariantsSelected) {
+      alert("يرجى اختيار جميع الخيارات أولاً");
+      return;
+    }
+    setShowBuyNow(true);
   };
 
   const handleShare = () => {
@@ -366,6 +379,18 @@ const ProductDetail: React.FC = () => {
               </button>
             </div>
 
+            {/* الشراء السريع — يتخطى السلة ويذهب مباشرة لإتمام الطلب */}
+            <button
+              className="btn btn-lg buy-now-main"
+              onClick={handleBuyNow}
+              disabled={product.stock === 0 || (product.hasVariants && !allVariantsSelected)}
+            >
+              <Zap size={20} />
+              {product.hasVariants && !allVariantsSelected
+                ? "اختر الخيارات أولاً"
+                : "اشترِ الآن"}
+            </button>
+
             {/* Action Buttons */}
             <div className="action-buttons">
               <button
@@ -522,6 +547,18 @@ const ProductDetail: React.FC = () => {
           </div>
         )}
       </div>
+
+      {showBuyNow && product && (
+        <BuyNowModal
+          product={product}
+          quantity={quantity}
+          selectedVariants={
+            Object.keys(selectedVariants).length > 0 ? selectedVariants : undefined
+          }
+          images={displayImages}
+          onClose={() => setShowBuyNow(false)}
+        />
+      )}
     </div>
   );
 };
