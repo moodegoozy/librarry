@@ -459,10 +459,19 @@ export async function createCJOrder(orderData: {
   fromCountryCode: string;
   logisticName: string;
   products: { vid: string; quantity: number }[];
+  /**
+   * قيم payType الرسمية:
+   *   1 = دفع عبر صفحة (الافتراضي، يُرجع cjPayUrl)
+   *   2 = دفع من الرصيد — يضيف للسلة ويؤكّد ويخصم تلقائياً في خطوة واحدة
+   *   3 = إنشاء الطلب فقط — بلا دفع ولا تأكيد ولا إضافة للسلة
+   * نستخدم 3 للتجربة (الطلب يصل CJ دون خصم) و2 للتشغيل الحقيقي.
+   */
+  payType?: 1 | 2 | 3;
 }): Promise<unknown> {
+  const { payType = 3, ...rest } = orderData;
   return cjRequest("/shopping/order/createOrderV2", "POST", {
-    ...orderData,
-    payType: 2, // Balance payment
+    ...rest,
+    payType,
   });
 }
 

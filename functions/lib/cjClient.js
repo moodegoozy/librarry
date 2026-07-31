@@ -341,9 +341,10 @@ async function getCJCategories() {
 }
 // ==================== Orders ====================
 async function createCJOrder(orderData) {
+    const { payType = 3, ...rest } = orderData;
     return cjRequest("/shopping/order/createOrderV2", "POST", {
-        ...orderData,
-        payType: 2, // Balance payment
+        ...rest,
+        payType,
     });
 }
 /**

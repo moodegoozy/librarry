@@ -1207,7 +1207,13 @@ exports.onOrderCreated = functions.firestore
             logisticName,
             products: cjItems,
         };
-        const result = await cj.createCJOrder(cjOrderData);
+        // payType 2 يجعل CJ يضيف للسلة ويؤكّد ويخصم في خطوة واحدة، بينما 3
+        // يُنشئ الطلب فقط بلا خصم. نختار حسب إعداد الدفع التلقائي.
+        const autoPay = settings.autoPayOrders === true;
+        const result = await cj.createCJOrder({
+            ...cjOrderData,
+            payType: autoPay ? 2 : 3,
+        });
         if (!(result === null || result === void 0 ? void 0 : result.result) || !(result === null || result === void 0 ? void 0 : result.data)) {
             const msg = (result === null || result === void 0 ? void 0 : result.message) || "سبب غير معروف";
             console.error(`CJ order creation failed for ${orderId}: ${msg}`);
@@ -1220,91 +1226,21 @@ exports.onOrderCreated = functions.firestore
             return;
         }
         const cjOrderId = result.data.orderId || "";
+        // payType 2 يتكفّل بالتأكيد والخصم داخلياً، فلا حاجة لاستدعائهما.
+        // payType 3 يُنشئ الطلب فقط، فيبقى بانتظار الدفع من لوحة CJ.
         await snap.ref.update({
             isCJOrder: true,
             cjOrderId,
             cjOrderNum: result.data.orderNum || "",
-            cjOrderStatus: "CREATED",
+            cjOrderStatus: autoPay ? "PAID" : "CREATED",
+            cjPaymentPending: !autoPay,
+            ...(autoPay && { cjPaidAt: admin.firestore.FieldValue.serverTimestamp() }),
             cjForwardError: admin.firestore.FieldValue.delete(),
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
-        console.log(`CJ order created for Firestore order ${orderId}`);
-        if (!cjOrderId) {
-            console.error(`CJ returned no orderId for ${orderId} — cannot confirm`);
-            return;
-        }
-        // ===== تأكيد الطلب =====
-        // إنشاء الطلب وحده لا يكفي: يبقى في حالة السلة حتى يُؤكَّد ثم يُدفع.
-        // بدون هاتين الخطوتين لا يصل الطلب إلى تنفيذ CJ إطلاقاً.
-        try {
-            const confirmRes = await cj.confirmCJOrder(cjOrderId);
-            if (!(confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.result)) {
-                const msg = (confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.message) || "سبب غير معروف";
-                console.error(`CJ confirm failed for ${orderId}: ${msg}`);
-                await snap.ref.update({
-                    cjForwardError: `تم إنشاء الطلب لكن فشل تأكيده: ${msg}`,
-                    cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
-                });
-                return;
-            }
-            await snap.ref.update({
-                cjOrderStatus: "CONFIRMED",
-                cjConfirmedAt: admin.firestore.FieldValue.serverTimestamp(),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-            console.log(`CJ order confirmed for ${orderId}`);
-        }
-        catch (error) {
-            const msg = error instanceof Error ? error.message : "خطأ";
-            console.error(`Error confirming CJ order for ${orderId}:`, msg);
-            await snap.ref.update({
-                cjForwardError: `تم إنشاء الطلب لكن فشل تأكيده: ${msg}`,
-                cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-            return;
-        }
-        // ===== الدفع من الرصيد =====
-        // يخصم من رصيد CJ فعلياً، لذا مطفأ افتراضياً حتى لا تُدفع طلبات
-        // التجربة. الطلب يصل CJ ويظهر في لوحتهم بحالة «بانتظار الدفع»،
-        // فتتحقق منه قبل الصرف. فعّل «الدفع التلقائي» من إعدادات CJ
-        // حين تجهز للتشغيل الحقيقي.
-        if (settings.autoPayOrders !== true) {
-            console.log(`CJ order ${cjOrderId} awaiting payment (autoPayOrders disabled)`);
-            await snap.ref.update({
-                cjPaymentPending: true,
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-            return;
-        }
-        try {
-            const payRes = await cj.payCJOrderBalance(cjOrderId);
-            if (!(payRes === null || payRes === void 0 ? void 0 : payRes.result)) {
-                const msg = (payRes === null || payRes === void 0 ? void 0 : payRes.message) || "سبب غير معروف";
-                console.error(`CJ payment failed for ${orderId}: ${msg}`);
-                await snap.ref.update({
-                    cjPaymentPending: true,
-                    cjForwardError: `الطلب مؤكَّد لكن فشل الدفع: ${msg}`,
-                    cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
-                });
-                return;
-            }
-            await snap.ref.update({
-                cjOrderStatus: "PAID",
-                cjPaymentPending: false,
-                cjPaidAt: admin.firestore.FieldValue.serverTimestamp(),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-            console.log(`CJ order paid for ${orderId} — CJ will now fulfil it`);
-        }
-        catch (error) {
-            const msg = error instanceof Error ? error.message : "خطأ";
-            console.error(`Error paying CJ order for ${orderId}:`, msg);
-            await snap.ref.update({
-                cjPaymentPending: true,
-                cjForwardError: `الطلب مؤكَّد لكن فشل الدفع: ${msg}`,
-                cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-        }
+        console.log(autoPay
+            ? `CJ order paid for ${orderId} — CJ will now fulfil it`
+            : `CJ order created for ${orderId} — awaiting payment in CJ`);
     }
     catch (error) {
         const msg = error instanceof Error ? error.message : "خطأ";
