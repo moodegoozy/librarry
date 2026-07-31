@@ -34,7 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjHideUnshippableProducts = exports.cjCheckShipping = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
-exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = void 0;
+exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetPublicKey = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = void 0;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const cj = __importStar(require("./cjClient"));
@@ -2449,9 +2449,9 @@ exports.tapWebhook = functions.https.onRequest(async (req, res) => {
 });
 // ==================== Tap - حفظ إعدادات API ====================
 exports.tapSaveSettings = functions.https.onCall(async (data, context) => {
-    var _a;
+    var _a, _b;
     await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
-    const { publicKey, secretKey } = data;
+    const { publicKey, secretKey, merchantId } = data;
     try {
         const ref = admin.firestore().doc("settings/tap");
         const existing = (await ref.get()).data() || {};
@@ -2463,6 +2463,8 @@ exports.tapSaveSettings = functions.https.onCall(async (data, context) => {
         await ref.set({
             publicKey: publicKey || existing.publicKey || "",
             secretKey: finalSecret,
+            // معرّف التاجر لدى تاب — مطلوب لتفعيل زر آبل باي المُضمّن، اختياري لغيره
+            merchantId: (_b = merchantId !== null && merchantId !== void 0 ? merchantId : existing.merchantId) !== null && _b !== void 0 ? _b : "",
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             updatedBy: context.auth.uid,
         });
@@ -2484,13 +2486,20 @@ exports.tapGetSettings = functions.https.onCall(async (_data, context) => {
     try {
         const snap = await admin.firestore().doc("settings/tap").get();
         if (!snap.exists) {
-            return { exists: false, publicKey: "", hasSecretKey: false, secretKeyMasked: "" };
+            return {
+                exists: false,
+                publicKey: "",
+                merchantId: "",
+                hasSecretKey: false,
+                secretKeyMasked: "",
+            };
         }
         const d = snap.data() || {};
         const secret = d.secretKey || "";
         return {
             exists: true,
             publicKey: d.publicKey || "",
+            merchantId: d.merchantId || "",
             hasSecretKey: !!secret,
             secretKeyMasked: maskKey(secret),
             isLive: secret.startsWith("sk_live_"),
@@ -2502,6 +2511,21 @@ exports.tapGetSettings = functions.https.onCall(async (_data, context) => {
         const msg = error instanceof Error ? error.message : "خطأ في جلب الإعدادات";
         throw new functions.https.HttpsError("internal", msg);
     }
+});
+// ==================== Tap - المفتاح العام لصفحة الدفع ====================
+// يُستخدم من صفحة الدفع لتحميل نموذج البطاقة المُضمّن (Card SDK) وزر آبل باي.
+// المفتاح العام مصمّم أصلاً ليُستخدم في المتصفح، ولا نكشف هنا أي بيانات سرية
+// (السر ومفتاح تاب السري لا يُعادان في هذه الدالة إطلاقاً).
+exports.tapGetPublicKey = functions.https.onCall(async (_data, context) => {
+    if (!context.auth) {
+        throw new functions.https.HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    }
+    const snap = await admin.firestore().doc("settings/tap").get();
+    const d = snap.data() || {};
+    return {
+        publicKey: d.publicKey || process.env.TAP_PUBLIC_KEY || "",
+        merchantId: d.merchantId || "",
+    };
 });
 // ==================== Tap - اختبار الاتصال ====================
 exports.tapTestConnection = functions.https.onCall(async (data, context) => {

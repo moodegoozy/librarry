@@ -19,10 +19,19 @@ import {
 } from "../../services/firestore";
 import { createTamaraCheckout, authorizeTamaraOrder } from "../../services/tamara";
 import { createTabbyCheckout, captureTabbyPayment } from "../../services/tabby";
-import { createTapCharge, getTapChargeStatus } from "../../services/tap";
+import {
+  createTapCharge,
+  getTapChargeStatus,
+  getTapPublicKey,
+} from "../../services/tap";
 import Header from "../../components/Header/Header";
 import Footer from "../../components/Footer/Footer";
 import PhoneAuth from "../../components/PhoneAuth/PhoneAuth";
+import TapCardForm, {
+  tokenizeTapCard,
+} from "../../components/TapCardForm/TapCardForm";
+import TapApplePay from "../../components/TapApplePay/TapApplePay";
+import TapPaymentModal from "../../components/TapPaymentModal/TapPaymentModal";
 import "./Checkout.css";
 
 interface ShippingSettings {
@@ -52,6 +61,19 @@ const Checkout: React.FC = () => {
   const [paidWithTabby, setPaidWithTabby] = useState(false);
   const [tapProcessing, setTapProcessing] = useState(false);
   const [paidWithTap, setPaidWithTap] = useState(false);
+  const [tapError, setTapError] = useState<string | null>(null);
+  // إعدادات تاب العامة (مفتاح عام + معرّف تاجر) لتحميل النموذج المُضمّن
+  const [tapConfig, setTapConfig] = useState<{ publicKey: string; merchantId: string } | null>(null);
+  // جاهزية نموذج البطاقة المُضمّن — إن فشل نستخدم صفحة تاب المستضافة كبديل
+  const [tapCardReady, setTapCardReady] = useState(false);
+  const [tapCardFailed, setTapCardFailed] = useState(false);
+  // آبل باي متاح فقط على أجهزة/متصفحات آبل
+  const isApplePayDevice =
+    typeof window !== "undefined" &&
+    typeof (window as any).ApplePaySession !== "undefined";
+  // نافذة الدفع المُضمّنة (بدل التحويل لصفحة خارجية)
+  const [tapModalUrl, setTapModalUrl] = useState<string | null>(null);
+  const tapOrderRefRef = useRef<string | null>(null);
   const isSubmitting = loading || tamaraProcessing || tabbyProcessing || tapProcessing;
   const [shippingSettings, setShippingSettings] = useState<ShippingSettings>({
     freeShippingThreshold: 200,
@@ -109,6 +131,18 @@ const Checkout: React.FC = () => {
     };
     fetchSettings();
   }, []);
+
+  // جلب المفتاح العام لتاب (لتحميل نموذج البطاقة المُضمّن وزر آبل باي)
+  useEffect(() => {
+    if (!user) return;
+    getTapPublicKey()
+      .then(setTapConfig)
+      .catch((error) => {
+        // بدون المفتاح العام نكتفي بصفحة تاب المستضافة
+        console.error("Error fetching Tap public key:", error);
+        setTapCardFailed(true);
+      });
+  }, [user]);
 
   // تعبئة بيانات المستخدم
   useEffect(() => {
@@ -625,36 +659,143 @@ const Checkout: React.FC = () => {
     }
   };
 
-  // معالجة الدفع بتاب (يعرض جميع الوسائل: مدى/بطاقات/محافظ)
-  const handleTapPayment = async () => {
+  // التحقق من المخزون قبل بدء أي دفع بتاب (بطاقة أو آبل باي)
+  const checkTapStock = (): boolean => {
+    const { products } = useStore.getState();
+    const stockErrors: string[] = [];
+    for (const item of cart) {
+      const currentProduct = products.find((p) => p.id === item.product.id);
+      if (currentProduct && currentProduct.stock < item.quantity) {
+        stockErrors.push(
+          `${item.product.name}: متوفر ${currentProduct.stock} فقط (طلبت ${item.quantity})`
+        );
+      }
+    }
+    if (stockErrors.length > 0) {
+      alert(
+        "بعض المنتجات غير متوفرة بالكمية المطلوبة:\n" + stockErrors.join("\n")
+      );
+      return false;
+    }
+    return true;
+  };
+
+  // زر الدفع بالبطاقة:
+  // - إن كان النموذج المُضمّن جاهزاً → نُوكِّن البطاقة داخل الصفحة (بدون تحويل)
+  // - إن تعذّر تحميله (نطاق غير مُسجَّل لدى تاب مثلاً) → نستخدم صفحة تاب المستضافة
+  const handleTapPayClick = () => {
     if (!user) {
       navigate("/login");
       return;
     }
-
     if (isSubmitting) return;
+    if (!checkTapStock()) return;
+
+    setTapError(null);
+
+    if (tapCardReady && tokenizeTapCard()) {
+      setTapProcessing(true);
+      return;
+    }
+
+    // بديل آمن: صفحة تاب المستضافة للبطاقات فقط (آبل باي له زره المنفصل)
+    void handleTapToken("src_card");
+  };
+
+  // آبل باي — مسار REST مستقل تماماً: تاب تتولّى التدفّق بشهادتها الخاصة
+  const handleApplePayClick = () => {
+    if (!user) {
+      navigate("/login");
+      return;
+    }
+    if (isSubmitting) return;
+    if (!checkTapStock()) return;
+
+    setTapError(null);
+    void handleTapToken("src_apple_pay");
+  };
+
+  // التحقق من نتيجة الدفع بعد عودة نافذة الدفع المُضمّنة
+  const finalizeTapPayment = async (chargeId: string, orderRef: string) => {
+    setTapModalUrl(null);
     setTapProcessing(true);
 
     try {
-      // التحقق من توفر المخزون
-      const { products } = useStore.getState();
-      const stockErrors: string[] = [];
-      for (const item of cart) {
-        const currentProduct = products.find((p) => p.id === item.product.id);
-        if (currentProduct && currentProduct.stock < item.quantity) {
-          stockErrors.push(
-            `${item.product.name}: متوفر ${currentProduct.stock} فقط (طلبت ${item.quantity})`
-          );
-        }
-      }
-      if (stockErrors.length > 0) {
-        alert(
-          "بعض المنتجات غير متوفرة بالكمية المطلوبة:\n" + stockErrors.join("\n")
-        );
+      const statusResult = await getTapChargeStatus(chargeId, orderRef);
+      console.log("Tap status result:", statusResult);
+
+      if (statusResult.status !== "CAPTURED") {
         setTapProcessing(false);
+        setTapError("لم يكتمل الدفع. يرجى المحاولة مرة أخرى.");
         return;
       }
 
+      setOrderPlaced(true);
+      setPaidWithTap(true);
+      clearCart();
+      alert("تم الدفع بنجاح ✓");
+      navigate("/account?tab=orders", { replace: true });
+    } catch (error) {
+      console.error("Error verifying Tap payment:", error);
+      // الـ webhook يُسجّل الطلب مدفوعاً في الخادم حتى لو فشل التحقق هنا
+      alert("إذا تم خصم المبلغ فطلبك مسجّل وسيظهر في طلباتي خلال لحظات.");
+      navigate("/account?tab=orders", { replace: true });
+    } finally {
+      setTapProcessing(false);
+    }
+  };
+
+  // استقبال نتيجة الدفع من صفحة الجسر داخل النافذة المُضمّنة
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      // نقبل الرسائل من نطاقنا فقط
+      if (event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (!data || data.source !== "jabori-tap-return") return;
+
+      const chargeId = data.tap_id || "";
+      const orderRef = data.order_ref || tapOrderRefRef.current || "";
+      if (!chargeId) {
+        setTapModalUrl(null);
+        setTapProcessing(false);
+        setTapError("لم يكتمل الدفع. يرجى المحاولة مرة أخرى.");
+        return;
+      }
+
+      void finalizeTapPayment(chargeId, orderRef);
+    };
+
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  });
+
+  // إغلاق نافذة الدفع يدوياً (إلغاء من العميل)
+  const handleTapModalClose = () => {
+    setTapModalUrl(null);
+    setTapProcessing(false);
+    tapOrderRefRef.current = null;
+  };
+
+  // فشل نموذج البطاقة المُضمّن — لا يُعطّل الدفع، نتحوّل للبديل المستضاف
+  const handleTapCardError = (message: string) => {
+    console.error("Tap card form unavailable:", message);
+    setTapCardFailed(true);
+    setTapCardReady(false);
+    setTapProcessing(false);
+  };
+
+  // يُنشئ عملية الدفع في الخادم: بتوكن بطاقة إن وُجد، وإلا يُرجع رابط صفحة تاب
+  const handleTapToken = async (tokenId: string) => {
+    if (!user) return;
+    if (!checkTapStock()) {
+      setTapProcessing(false);
+      return;
+    }
+
+    setTapError(null);
+    setTapProcessing(true);
+
+    try {
       const orderReference = generateOrderId();
 
       // تجهيز بيانات الطلب للحفظ
@@ -691,8 +832,8 @@ const Checkout: React.FC = () => {
 
       const baseUrl = window.location.origin;
 
-      // إنشاء عملية الدفع (Charge) — نرسل بيانات الطلب للخادم ليُنشئ الطلب
-      // بأمان بعد تأكيد الدفع فعلياً (عبر الـ webhook أو التحقق عند العودة)
+      // إنشاء عملية الدفع (Charge) بالتوكن الناتج عن نموذج البطاقة/آبل باي —
+      // الخادم يُنشئ الطلب بأمان بعد تأكيد الدفع فعلياً (عبر الـ webhook أو التحقق أدناه)
       const chargeResult = await createTapCharge({
         order_reference_id: orderReference,
         amount: total.toFixed(2),
@@ -702,21 +843,53 @@ const Checkout: React.FC = () => {
           email: user.email,
           phone: formData.phone,
         },
-        redirect_url: `${baseUrl}/checkout?order_ref=${orderReference}`,
+        // صفحة جسر خفيفة: تُرسل النتيجة لنافذة الدفع المُضمّنة، أو تُحوّل
+        // لصفحة الدفع إن فُتحت كصفحة كاملة (بديل احتياطي)
+        redirect_url: `${baseUrl}/tap-return.html?order_ref=${orderReference}`,
         description: `طلب من جبوري للإلكترونيات #${orderReference}`,
         orderData: orderDataToSave,
+        // توكن البطاقة إن وُجد، وإلا معرّف المصدر (src_card / src_apple_pay)
+        source_id: tokenId || undefined,
       });
 
       console.log("Tap charge result:", JSON.stringify(chargeResult, null, 2));
 
-      if (!chargeResult.redirect_url) {
-        throw new Error("لم يتم الحصول على رابط الدفع من تاب. يرجى المحاولة مرة أخرى.");
+      if (chargeResult.status === "CAPTURED") {
+        // اكتمل الدفع فوراً بدون الحاجة لتحقق إضافي — نتحقق من الخادم لضمان
+        // إنشاء الطلب فعلياً (نفس آلية العودة من التحقق الإضافي أدناه)
+        const statusResult = await getTapChargeStatus(chargeResult.id || "", orderReference);
+        console.log("Tap status result:", statusResult);
+
+        if (statusResult.status !== "CAPTURED") {
+          throw new Error("لم يكتمل الدفع عبر تاب. يرجى المحاولة مرة أخرى.");
+        }
+
+        setOrderPlaced(true);
+        setPaidWithTap(true);
+        clearCart();
+        alert("تم الدفع بنجاح ✓");
+        navigate("/account?tab=orders", { replace: true });
+        setTapProcessing(false);
+        return;
       }
 
-      window.location.href = chargeResult.redirect_url;
+      if (chargeResult.redirect_url) {
+        // يفتح صفحة تاب الآمنة داخل نافذة مُضمّنة بالموقع — العميل لا يغادر المتجر.
+        // (يشمل صفحة الدفع المستضافة وتحقق 3D Secure)
+        tapOrderRefRef.current = orderReference;
+        setTapModalUrl(chargeResult.redirect_url);
+        return;
+      }
+
+      throw new Error(
+        chargeResult.status
+          ? `لم يكتمل الدفع (الحالة: ${chargeResult.status}). يرجى المحاولة مرة أخرى.`
+          : "لم يكتمل الدفع. يرجى المحاولة مرة أخرى."
+      );
     } catch (error: any) {
       console.error("Error creating Tap charge:", error);
-      alert(`حدث خطأ أثناء إنشاء عملية الدفع بتاب: ${error.message || "خطأ غير معروف"}`);
+      setTapError(error.message || "خطأ غير معروف");
+      alert(`حدث خطأ أثناء إتمام الدفع بتاب: ${error.message || "خطأ غير معروف"}`);
       setTapProcessing(false);
     }
   };
@@ -1265,25 +1438,63 @@ const Checkout: React.FC = () => {
                             <CreditCard size={28} />
                             <h4>ادفع بأمان عبر تاب</h4>
                             <p className="tap-methods-note">
-                              يتم تحويلك لصفحة تاب الآمنة حيث تختار وسيلة الدفع:
-                              مدى، فيزا، ماستركارد، أمريكان إكسبريس، آبل باي وغيرها
-                              حسب المتاح.
+                              {tapCardFailed
+                                ? "يتم تحويلك لصفحة تاب الآمنة حيث تختار وسيلة الدفع: مدى، فيزا، ماستركارد، أمريكان إكسبريس وغيرها."
+                                : "أدخل بيانات بطاقتك مباشرة هنا — مدى، فيزا، ماستركارد، أمريكان إكسبريس."}
                             </p>
                           </div>
+
+                          {/* آبل باي — مسار REST مستقل (src_apple_pay)، يظهر على أجهزة آبل فقط */}
+                          <TapApplePay
+                            onPay={handleApplePayClick}
+                            disabled={tapProcessing}
+                          />
+
+                          {isApplePayDevice && (
+                            <div className="tap-divider">
+                              <span>أو ادفع بالبطاقة</span>
+                            </div>
+                          )}
+
+                          {/* نموذج البطاقة المُضمّن — مستقل عن آبل باي */}
+                          {tapConfig?.publicKey && !tapCardFailed && (
+                            <TapCardForm
+                              publicKey={tapConfig.publicKey}
+                              merchantId={tapConfig.merchantId}
+                              amount={total}
+                              currency="SAR"
+                              customer={{
+                                name: formData.fullName,
+                                email: user.email,
+                                phone: {
+                                  countryCode: "966",
+                                  number: formData.phone.replace(/^0/, ""),
+                                },
+                              }}
+                              onReady={() => setTapCardReady(true)}
+                              onToken={handleTapToken}
+                              onError={handleTapCardError}
+                            />
+                          )}
+
+                          {tapError && <p className="error-text">{tapError}</p>}
+
                           <button
                             className="btn btn-primary btn-tap"
-                            onClick={handleTapPayment}
+                            onClick={handleTapPayClick}
                             disabled={tapProcessing}
                           >
                             {tapProcessing ? (
                               <>
                                 <Loader className="spinner" size={18} />
-                                جاري التحويل لتاب...
+                                جاري إتمام الدفع...
                               </>
                             ) : (
                               <>
                                 <CreditCard size={18} />
-                                الدفع عبر تاب - {formatPrice(total)}
+                                {tapCardReady
+                                  ? `الدفع بالبطاقة - ${formatPrice(total)}`
+                                  : `الدفع عبر تاب - ${formatPrice(total)}`}
                               </>
                             )}
                           </button>
@@ -1427,6 +1638,11 @@ const Checkout: React.FC = () => {
         </div>
       </div>
       <Footer />
+
+      {/* نافذة الدفع المُضمّنة — تُبقي العميل داخل الموقع */}
+      {tapModalUrl && (
+        <TapPaymentModal url={tapModalUrl} onClose={handleTapModalClose} />
+      )}
     </>
   );
 };

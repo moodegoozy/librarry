@@ -106,6 +106,48 @@ async function authenticate(req: functions.https.Request): Promise<{ ok: boolean
   return { ok: true };
 }
 
+// ---------- Numeric IDs (WooCommerce compatibility) ----------
+/**
+ * ووكومرس يُرجع المعرّفات كأعداد صحيحة دائماً، بينما معرّفات Firestore نصوص.
+ * العملاء المكتوبون لووكومرس (مثل مخازن) يخزّنونها في أعمدة رقمية، فتتحوّل
+ * كل المعرّفات النصية إلى 0 وتصبح السجلات غير قابلة للتمييز.
+ *
+ * لذلك نشتق عدداً صحيحاً ثابتاً (نفس المعرّف ⇒ نفس الرقم دائماً) من معرّف
+ * المستند، ونحلّه عكسياً عند الاستقبال.
+ */
+function stableIntId(docId: string): number {
+  // FNV-1a 32-bit، ثم نُبقيه موجباً ضمن 31 بت
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < docId.length; i++) {
+    hash ^= docId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % 2147483647 || 1;
+}
+
+// ذاكرة مؤقتة لحل الرقم → معرّف المستند (تُعاد البناء عند أول إخفاق)
+const idCache = new Map<string, Map<number, string>>();
+
+async function resolveDocId(
+  db: FirebaseFirestore.Firestore,
+  collection: string,
+  rawId: string
+): Promise<string | null> {
+  // معرّف Firestore نصي (توافق رجعي) — نستخدمه كما هو
+  if (!/^\d+$/.test(rawId)) return rawId;
+
+  const numeric = Number(rawId);
+  const cached = idCache.get(collection)?.get(numeric);
+  if (cached) return cached;
+
+  const snap = await db.collection(collection).select().get();
+  const map = new Map<number, string>();
+  snap.docs.forEach((d) => map.set(stableIntId(d.id), d.id));
+  idCache.set(collection, map);
+
+  return map.get(numeric) || null;
+}
+
 // ---------- Field mappers ----------
 function toIsoString(v: unknown): string {
   if (!v) return new Date().toISOString();
@@ -137,7 +179,45 @@ interface FirestoreProduct {
   [k: string]: unknown;
 }
 
-function productToWoo(id: string, p: FirestoreProduct) {
+interface CategoryInfo {
+  id: number;
+  name: string;
+  slug: string;
+}
+
+/**
+ * خريطة لحل تصنيف المنتج مهما كانت طريقة تخزينه.
+ *
+ * حقل `category` في المنتجات غير موحّد تاريخياً: أغلب المنتجات تخزّن
+ * **معرّف** مستند التصنيف، وبعضها يخزّن الاسم العربي أو الإنجليزي.
+ * لذلك نفهرس التصنيف بمفاتيحه الثلاثة (المعرّف، الاسم العربي، الاسم
+ * الإنجليزي) حتى تُطابَق كل الحالات وتظهر الأسماء الصحيحة لمخازن.
+ */
+async function buildCategoryMap(
+  db: FirebaseFirestore.Firestore
+): Promise<Map<string, CategoryInfo>> {
+  const snap = await db.collection("categories").get();
+  const map = new Map<string, CategoryInfo>();
+  snap.docs.forEach((d) => {
+    const c = d.data() as { name?: string; nameEn?: string };
+    const name = c.name || c.nameEn || "";
+    const slug = (c.nameEn || c.name || "")
+      .toString()
+      .toLowerCase()
+      .replace(/\s+/g, "-");
+    const info: CategoryInfo = { id: stableIntId(d.id), name, slug };
+    map.set(d.id, info);
+    if (c.name) map.set(c.name, info);
+    if (c.nameEn) map.set(c.nameEn, info);
+  });
+  return map;
+}
+
+function productToWoo(
+  id: string,
+  p: FirestoreProduct,
+  categoryMap?: Map<string, CategoryInfo>
+) {
   const price = Number(p.price ?? 0);
   const regular = Number(p.oldPrice ?? p.price ?? 0);
   const stock = Number(p.stock ?? 0);
@@ -147,11 +227,19 @@ function productToWoo(id: string, p: FirestoreProduct) {
     name: p.name || "",
     alt: p.nameEn || p.name || "",
   }));
+  const catInfo = p.category ? categoryMap?.get(String(p.category)) : undefined;
   const categories = p.category
-    ? [{ id: 0, name: String(p.category), slug: String(p.category) }]
+    ? [
+        {
+          // نُعيد الاسم المقروء دائماً — لا معرّف المستند الخام
+          id: catInfo?.id ?? 0,
+          name: catInfo?.name || String(p.category),
+          slug: catInfo?.slug || String(p.category),
+        },
+      ]
     : [];
   return {
-    id,
+    id: stableIntId(id),
     name: p.name || p.nameEn || "",
     slug: (p.nameEn || p.name || "").toString().toLowerCase().replace(/\s+/g, "-"),
     permalink: "",
@@ -314,7 +402,7 @@ function orderToWoo(id: string, o: FirestoreOrder) {
   const lineItems = (o.items || []).map((it, i) => ({
     id: i + 1,
     name: it.name || "",
-    product_id: it.productId || "",
+    product_id: it.productId ? stableIntId(String(it.productId)) : 0,
     variation_id: 0,
     quantity: Number(it.quantity || 1),
     tax_class: "",
@@ -328,8 +416,9 @@ function orderToWoo(id: string, o: FirestoreOrder) {
     price: Number(it.price || 0),
   }));
   return {
-    id,
+    id: stableIntId(id),
     parent_id: 0,
+    // نُبقي معرّف Firestore كرقم الطلب المعروض — مفيد للمطابقة يدوياً
     number: id,
     order_key: `wc_order_${id}`,
     created_via: "rest-api",
@@ -377,12 +466,18 @@ function orderToWoo(id: string, o: FirestoreOrder) {
 
 // ---------- Main handler ----------
 export const wcApi = functions.https.onRequest(async (req, res) => {
+  // سجل موجز لكل طلب — ضروري لتشخيص تكاملات خارجية (مخازن) عند تكرار الطلبات
+  console.log(
+    `WC ${req.method} ${req.originalUrl || req.url} ua=${req.get("user-agent") || "-"}`
+  );
   res.set("Access-Control-Allow-Origin", "*");
   res.set(
     "Access-Control-Allow-Headers",
     "Content-Type, Authorization, X-WP-Nonce",
   );
   res.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+  // بدونها لا يستطيع عميل المتصفح قراءة ترويسات الترقيم فيفشل في معرفة آخر صفحة
+  res.set("Access-Control-Expose-Headers", "X-WP-Total, X-WP-TotalPages");
   if (req.method === "OPTIONS") {
     res.status(204).send("");
     return;
@@ -447,11 +542,42 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
       // /products/categories
       if (parts[1] === "categories") {
         if (parts.length === 2 && method === "GET") {
+          // ترقيم الصفحات إلزامي: عملاء ووكومرس (كمخازن) يطلبون الصفحات
+          // تباعاً حتى تعود صفحة فارغة. تجاهل `page` يجعلهم يدورون بلا نهاية.
+          const perPage = Math.min(Number(req.query.per_page) || 100, 100);
+          const page = Math.max(Number(req.query.page) || 1, 1);
+
           const snap = await db.collection("categories").orderBy("order", "asc").get();
-          const cats = snap.docs.map((d) => {
+
+          // عدد المنتجات الفعلي لكل تصنيف. بعض عملاء الاستيراد (كمخازن)
+          // يتجاهلون التصنيفات ذات count=0 فتبدو كلها فارغة.
+          // المنتجات تخزّن التصنيف بصيغ مختلفة (معرّف/اسم عربي/اسم إنجليزي)،
+          // لذا نقرأ حقل التصنيف لكل المنتجات مرة واحدة ونجمع العدّ بالذاكرة.
+          const tally = new Map<string, number>();
+          try {
+            const prodSnap = await db
+              .collection("products")
+              .select("category")
+              .get();
+            prodSnap.docs.forEach((pd) => {
+              const value = (pd.data() as { category?: string }).category;
+              if (!value) return;
+              tally.set(value, (tally.get(value) || 0) + 1);
+            });
+          } catch (err) {
+            console.error("category count failed:", err);
+          }
+
+          const allCats = snap.docs.map((d) => {
             const c = d.data() as { name?: string; nameEn?: string };
+            // نجمع كل الصيغ التي قد يكون المنتج مخزّناً بها
+            const count =
+              (tally.get(d.id) || 0) +
+              (c.name ? tally.get(c.name) || 0 : 0) +
+              (c.nameEn && c.nameEn !== c.name ? tally.get(c.nameEn) || 0 : 0);
+
             return {
-              id: d.id,
+              id: stableIntId(d.id),
               name: c.name || c.nameEn || "",
               slug: (c.nameEn || c.name || "").toString().toLowerCase().replace(/\s+/g, "-"),
               parent: 0,
@@ -459,10 +585,18 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
               display: "default",
               image: null,
               menu_order: 0,
-              count: 0,
+              count,
             };
           });
-          sendJson(res, 200, cats);
+
+          const total = allCats.length;
+          const totalPages = Math.max(1, Math.ceil(total / perPage));
+          // شريحة الصفحة المطلوبة — تعود فارغة لما يتجاوز الطلبُ آخر صفحة
+          const pageCats = allCats.slice((page - 1) * perPage, page * perPage);
+
+          res.set("X-WP-Total", String(total));
+          res.set("X-WP-TotalPages", String(totalPages));
+          sendJson(res, 200, pageCats);
           return;
         }
         if (parts.length === 2 && method === "POST") {
@@ -474,34 +608,49 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
             order: 999,
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
           });
-          sendJson(res, 201, { id: ref.id, name: body.name, slug: body.slug });
+          sendJson(res, 201, {
+            id: stableIntId(ref.id),
+            name: body.name,
+            slug: body.slug,
+          });
           return;
         }
       }
 
+      // خريطة التصنيفات لربط منتجات هذا الطلب بمعرّفات التصنيفات الحقيقية
+      const categoryMap = await buildCategoryMap(db);
+
       // GET /products
       if (parts.length === 1 && method === "GET") {
-        const perPage = Math.min(Number(req.query.per_page) || 50, 200);
+        const perPage = Math.min(Number(req.query.per_page) || 50, 100);
         const page = Math.max(Number(req.query.page) || 1, 1);
-        const search = (req.query.search as string) || "";
+        const search = ((req.query.search as string) || "").toLowerCase();
         const sku = (req.query.sku as string) || "";
 
         let q: FirebaseFirestore.Query = db.collection("products");
         if (sku) q = q.where("sku", "==", sku);
-        // Pagination — naive offset (fine for moderate catalogs)
-        const snap = await q.limit(perPage * page).get();
-        let docs = snap.docs;
-        // Apply offset
-        docs = docs.slice((page - 1) * perPage, page * perPage);
-        let items = docs.map((d) => productToWoo(d.id, d.data() as FirestoreProduct));
+
+        // نقرأ المجموعة ثم نرشّح ونُقسّم صفحات — يضمن أن X-WP-Total
+        // و X-WP-TotalPages صحيحة، وأن الصفحات بعد الأخيرة تعود فارغة
+        // فيتوقف العميل عن الطلب (وإلا دار بلا نهاية).
+        const snap = await q.get();
+        let all = snap.docs.map((d) =>
+          productToWoo(d.id, d.data() as FirestoreProduct, categoryMap)
+        );
         if (search) {
-          const s = search.toLowerCase();
-          items = items.filter(
-            (p) => p.name.toLowerCase().includes(s) || p.sku.toLowerCase().includes(s),
+          all = all.filter(
+            (p) =>
+              p.name.toLowerCase().includes(search) ||
+              p.sku.toLowerCase().includes(search)
           );
         }
-        res.set("X-WP-Total", String(items.length));
-        res.set("X-WP-TotalPages", "1");
+
+        const total = all.length;
+        const totalPages = Math.max(1, Math.ceil(total / perPage));
+        const items = all.slice((page - 1) * perPage, page * perPage);
+
+        res.set("X-WP-Total", String(total));
+        res.set("X-WP-TotalPages", String(totalPages));
         sendJson(res, 200, items);
         return;
       }
@@ -517,13 +666,21 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
           source: "m5azn",
         });
         const created = await ref.get();
-        sendJson(res, 201, productToWoo(ref.id, created.data() as FirestoreProduct));
+        sendJson(res, 201, productToWoo(ref.id, created.data() as FirestoreProduct, categoryMap));
         return;
       }
 
-      // /products/:id
+      // /products/:id  (يقبل الرقم الصحيح أو معرّف Firestore)
       if (parts.length === 2) {
-        const id = parts[1];
+        const id = await resolveDocId(db, "products", parts[1]);
+        if (!id) {
+          sendJson(res, 404, {
+            code: "woocommerce_rest_product_invalid_id",
+            message: "Invalid product ID.",
+            data: { status: 404 },
+          });
+          return;
+        }
         const ref = db.collection("products").doc(id);
         const doc = await ref.get();
         if (!doc.exists) {
@@ -535,7 +692,7 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
           return;
         }
         if (method === "GET") {
-          sendJson(res, 200, productToWoo(id, doc.data() as FirestoreProduct));
+          sendJson(res, 200, productToWoo(id, doc.data() as FirestoreProduct, categoryMap));
           return;
         }
         if (method === "PUT" || method === "PATCH") {
@@ -546,12 +703,12 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           });
           const fresh = await ref.get();
-          sendJson(res, 200, productToWoo(id, fresh.data() as FirestoreProduct));
+          sendJson(res, 200, productToWoo(id, fresh.data() as FirestoreProduct, categoryMap));
           return;
         }
         if (method === "DELETE") {
           await ref.delete();
-          sendJson(res, 200, { id, deleted: true });
+          sendJson(res, 200, { id: stableIntId(id), deleted: true });
           return;
         }
       }
@@ -577,18 +734,33 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
             q = q.where("createdAt", ">=", admin.firestore.Timestamp.fromDate(d));
           }
         }
-        const snap = await q.limit(perPage * page).get();
-        const docs = snap.docs.slice((page - 1) * perPage, page * perPage);
-        const items = docs.map((d) => orderToWoo(d.id, d.data() as FirestoreOrder));
-        res.set("X-WP-Total", String(items.length));
-        res.set("X-WP-TotalPages", "1");
+        // نفس منطق المنتجات: ترقيم صفحات صحيح حتى يتوقف العميل عند آخر صفحة
+        const snap = await q.get();
+        const all = snap.docs.map((d) =>
+          orderToWoo(d.id, d.data() as FirestoreOrder)
+        );
+
+        const total = all.length;
+        const totalPages = Math.max(1, Math.ceil(total / perPage));
+        const items = all.slice((page - 1) * perPage, page * perPage);
+
+        res.set("X-WP-Total", String(total));
+        res.set("X-WP-TotalPages", String(totalPages));
         sendJson(res, 200, items);
         return;
       }
 
-      // /orders/:id
+      // /orders/:id  (يقبل الرقم الصحيح أو معرّف Firestore)
       if (parts.length === 2) {
-        const id = parts[1];
+        const id = await resolveDocId(db, "orders", parts[1]);
+        if (!id) {
+          sendJson(res, 404, {
+            code: "woocommerce_rest_shop_order_invalid_id",
+            message: "Invalid order ID.",
+            data: { status: 404 },
+          });
+          return;
+        }
         const ref = db.collection("orders").doc(id);
         const doc = await ref.get();
         if (!doc.exists) {

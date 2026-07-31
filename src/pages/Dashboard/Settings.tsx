@@ -112,6 +112,7 @@ const Settings: React.FC = () => {
   const [tapSettings, setTapSettings] = useState({
     publicKey: "",
     secretKey: "",
+    merchantId: "",
     isConnected: false,
   });
   const [tapLoading, setTapLoading] = useState(false);
@@ -176,7 +177,11 @@ const Settings: React.FC = () => {
     const fetchGateways = async () => {
       try {
         const tap = await getTapSettings();
-        setTapSettings((prev) => ({ ...prev, publicKey: tap.publicKey || "" }));
+        setTapSettings((prev) => ({
+          ...prev,
+          publicKey: tap.publicKey || "",
+          merchantId: tap.merchantId || "",
+        }));
         setTapSaved({
           hasSecretKey: tap.hasSecretKey,
           secretKeyMasked: tap.secretKeyMasked || "",
@@ -438,7 +443,7 @@ const Settings: React.FC = () => {
     }
     setTapLoading(true);
     try {
-      await saveTapSettings(tapSettings.secretKey, tapSettings.publicKey);
+      await saveTapSettings(tapSettings.secretKey, tapSettings.publicKey, tapSettings.merchantId);
       // نعيد الجلب ليعكس النموذج ما هو محفوظ فعلاً
       const tap = await getTapSettings();
       setTapSaved({
@@ -446,7 +451,7 @@ const Settings: React.FC = () => {
         secretKeyMasked: tap.secretKeyMasked || "",
         isLive: !!tap.isLive,
       });
-      setTapSettings((prev) => ({ ...prev, secretKey: "" }));
+      setTapSettings((prev) => ({ ...prev, secretKey: "", merchantId: tap.merchantId || "" }));
       alert("تم حفظ إعدادات تاب بنجاح");
     } catch (error: any) {
       console.error("Tap save error:", error);
@@ -1064,9 +1069,12 @@ const Settings: React.FC = () => {
                     إعدادات تاب (Tap)
                   </h3>
                   <p className="settings-hint">
-                    تعرض صفحة تاب جميع وسائل الدفع المفعّلة في حسابك تلقائياً
-                    (مدى، فيزا، ماستركارد، أمريكان إكسبريس، آبل باي، KNET...).
-                    فعّل الوسائل التي تريدها من لوحة تحكم تاب.
+                    نموذج البطاقة يظهر مباشرة داخل صفحة الدفع (بدون تحويل
+                    لموقع تاب) لمدى، فيزا، ماستركارد وأمريكان إكسبريس. معرّف
+                    التاجر (Merchant ID) أدناه <strong>مطلوب</strong> لعمل
+                    النموذج — تلقاه بلوحة تاب التجارية (Business Dashboard) في
+                    قسم Merchant أو Settings. لتفعيل زر آبل باي أيضاً، لازم
+                    تطلب من دعم تاب تفعيله لنطاق متجرك تحديداً.
                   </p>
                   <div className="form-group">
                     <label>المفتاح العام (Public Key)</label>
@@ -1117,6 +1125,25 @@ const Settings: React.FC = () => {
                         لاستبداله
                       </small>
                     )}
+                  </div>
+                  <div className="form-group">
+                    <label>معرّف التاجر (Merchant ID) — مطلوب</label>
+                    <input
+                      type="text"
+                      value={tapSettings.merchantId}
+                      onChange={(e) =>
+                        setTapSettings((prev) => ({
+                          ...prev,
+                          merchantId: e.target.value.trim(),
+                        }))
+                      }
+                      placeholder="من لوحة تاب التجارية — قسم Merchant أو Settings"
+                      dir="ltr"
+                    />
+                    <small style={{ display: "block", marginTop: "6px" }}>
+                      بدونه نموذج البطاقة المُضمّن لن يعمل. نفس المعرّف يُستخدم
+                      أيضاً لتفعيل آبل باي لاحقاً بعد تسجيل نطاقك لدى تاب.
+                    </small>
                   </div>
                   <div className="tabby-actions">
                     <button

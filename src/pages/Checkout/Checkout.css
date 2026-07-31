@@ -512,6 +512,24 @@
   line-height: 1.7;
 }
 
+/* فاصل بين آبل باي والبطاقة */
+.tap-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1rem 0;
+  color: #777;
+  font-size: 0.85rem;
+}
+
+.tap-divider::before,
+.tap-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #ddd;
+}
+
 .btn-tap {
   width: 100%;
   padding: 1rem 1.5rem;

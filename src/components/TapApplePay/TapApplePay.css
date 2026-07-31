@@ -1,0 +1,38 @@
+/* زر آبل باي بمظهر آبل الرسمي (أسود، حواف دائرية) */
+.tap-apple-pay-btn {
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.85rem 1.5rem;
+  background: #000;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 1.15rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: opacity 0.2s ease;
+  /* الزر لاتيني الاتجاه دائماً (شعار آبل ثم Pay) */
+  direction: ltr;
+}
+
+.tap-apple-pay-btn:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.tap-apple-pay-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* شعار آبل عبر خط النظام على أجهزة آبل */
+.tap-apple-pay-mark::before {
+  content: "\F8FF";
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-size: 1.2em;
+  line-height: 1;
+}

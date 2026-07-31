@@ -2979,7 +2979,7 @@ export const tapWebhook = functions.https.onRequest(async (req, res) => {
 export const tapSaveSettings = functions.https.onCall(async (data, context) => {
   await verifyAdmin(context.auth ?? undefined);
 
-  const { publicKey, secretKey } = data;
+  const { publicKey, secretKey, merchantId } = data;
 
   try {
     const ref = admin.firestore().doc("settings/tap");
@@ -2998,6 +2998,8 @@ export const tapSaveSettings = functions.https.onCall(async (data, context) => {
     await ref.set({
       publicKey: publicKey || existing.publicKey || "",
       secretKey: finalSecret,
+      // معرّف التاجر لدى تاب — مطلوب لتفعيل زر آبل باي المُضمّن، اختياري لغيره
+      merchantId: merchantId ?? existing.merchantId ?? "",
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedBy: context.auth!.uid,
     });
@@ -3020,7 +3022,13 @@ export const tapGetSettings = functions.https.onCall(async (_data, context) => {
     const snap = await admin.firestore().doc("settings/tap").get();
 
     if (!snap.exists) {
-      return { exists: false, publicKey: "", hasSecretKey: false, secretKeyMasked: "" };
+      return {
+        exists: false,
+        publicKey: "",
+        merchantId: "",
+        hasSecretKey: false,
+        secretKeyMasked: "",
+      };
     }
 
     const d = snap.data() || {};
@@ -3029,6 +3037,7 @@ export const tapGetSettings = functions.https.onCall(async (_data, context) => {
     return {
       exists: true,
       publicKey: d.publicKey || "",
+      merchantId: d.merchantId || "",
       hasSecretKey: !!secret,
       secretKeyMasked: maskKey(secret),
       isLive: secret.startsWith("sk_live_"),
@@ -3039,6 +3048,24 @@ export const tapGetSettings = functions.https.onCall(async (_data, context) => {
     const msg = error instanceof Error ? error.message : "خطأ في جلب الإعدادات";
     throw new functions.https.HttpsError("internal", msg);
   }
+});
+
+// ==================== Tap - المفتاح العام لصفحة الدفع ====================
+// يُستخدم من صفحة الدفع لتحميل نموذج البطاقة المُضمّن (Card SDK) وزر آبل باي.
+// المفتاح العام مصمّم أصلاً ليُستخدم في المتصفح، ولا نكشف هنا أي بيانات سرية
+// (السر ومفتاح تاب السري لا يُعادان في هذه الدالة إطلاقاً).
+export const tapGetPublicKey = functions.https.onCall(async (_data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "يجب تسجيل الدخول");
+  }
+
+  const snap = await admin.firestore().doc("settings/tap").get();
+  const d = snap.data() || {};
+
+  return {
+    publicKey: d.publicKey || process.env.TAP_PUBLIC_KEY || "",
+    merchantId: d.merchantId || "",
+  };
 });
 
 // ==================== Tap - اختبار الاتصال ====================

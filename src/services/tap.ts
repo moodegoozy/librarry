@@ -1,8 +1,8 @@
 /**
  * Tap Payments Service
  * خدمة التكامل مع تاب - الفرونت إند
- * تعرض جميع وسائل الدفع المفعّلة (mada, KNET, Visa, Master, AMEX, Apple Pay, Google Pay...)
- * عبر صفحة تاب المستضافة باستخدام مصدر src_all.
+ * الدفع يتم عبر نموذج مُضمّن مباشرة في صفحة الدفع (Card SDK + زر آبل باي) —
+ * بدون تحويل لموقع تاب، إلا لتحقق 3D Secure القصير عند الحاجة.
  */
 
 import { getFunctions, httpsCallable } from "firebase/functions";
@@ -55,7 +55,8 @@ interface TapChargeStatus {
 }
 
 /**
- * إنشاء عملية دفع تاب (تُرجع رابط صفحة الدفع المستضافة)
+ * إنشاء عملية دفع تاب بتوكن البطاقة/آبل باي — تُرجع الحالة مباشرة عند
+ * الاكتمال الفوري، أو رابط تحقق قصير (3D Secure) عند الحاجة له فقط
  */
 export async function createTapCharge(
   request: CreateTapChargeRequest
@@ -91,10 +92,11 @@ export async function getTapChargeStatus(
  */
 export async function saveTapSettings(
   secretKey: string,
-  publicKey: string
+  publicKey: string,
+  merchantId?: string
 ): Promise<{ success: boolean; message: string }> {
   const saveSettings = httpsCallable(functions, "tapSaveSettings");
-  const result = await saveSettings({ secretKey, publicKey });
+  const result = await saveSettings({ secretKey, publicKey, merchantId });
   return result.data as { success: boolean; message: string };
 }
 
@@ -104,10 +106,29 @@ export async function saveTapSettings(
 export interface TapSavedSettings {
   exists: boolean;
   publicKey: string;
+  merchantId?: string;
   hasSecretKey: boolean;
   secretKeyMasked: string;
   isLive?: boolean;
   updatedAt?: string | null;
+}
+
+/**
+ * المفتاح العام + معرّف التاجر — لصفحة الدفع فقط (بدون صلاحية أدمن)
+ * يُستخدم لتحميل نموذج البطاقة المُضمّن (Card SDK) وزر آبل باي
+ */
+export interface TapPublicConfig {
+  publicKey: string;
+  merchantId: string;
+}
+
+export async function getTapPublicKey(): Promise<TapPublicConfig> {
+  const getPublicKey = httpsCallable<void, TapPublicConfig>(
+    functions,
+    "tapGetPublicKey"
+  );
+  const result = await getPublicKey();
+  return result.data;
 }
 
 /**

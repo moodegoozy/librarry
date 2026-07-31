@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>جاري تأكيد الدفع...</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: "Tajawal", system-ui, sans-serif;
+        color: #444;
+        background: #fff;
+      }
+      .spinner {
+        width: 34px;
+        height: 34px;
+        border: 3px solid #eee;
+        border-top-color: #1a1a1a;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+        margin-inline-end: 12px;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="spinner"></div>
+    <span>جاري تأكيد الدفع...</span>
+
+    <script>
+      /*
+       * صفحة وسيطة لعودة الدفع من تاب.
+       * - داخل نافذة الدفع المُضمّنة: تُرسل النتيجة للصفحة الأم ثم تُغلق النافذة.
+       * - إن فُتحت كصفحة كاملة (بديل احتياطي): تُحوّل لصفحة الدفع بنفس المعطيات.
+       */
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var payload = {
+          source: "jabori-tap-return",
+          tap_id: params.get("tap_id") || "",
+          order_ref: params.get("order_ref") || "",
+          status: params.get("status") || "",
+        };
+
+        var insideFrame = window.parent && window.parent !== window;
+
+        if (insideFrame) {
+          try {
+            window.parent.postMessage(payload, window.location.origin);
+            return;
+          } catch (e) {
+            /* يسقط للبديل أدناه */
+          }
+        }
+
+        // بديل: تحويل كامل لصفحة الدفع لإكمال التحقق هناك
+        var qs = new URLSearchParams();
+        if (payload.order_ref) qs.set("order_ref", payload.order_ref);
+        if (payload.tap_id) qs.set("tap_id", payload.tap_id);
+        var target = "/checkout?" + qs.toString();
+        if (insideFrame) {
+          window.top.location.href = target;
+        } else {
+          window.location.replace(target);
+        }
+      })();
+    </script>
+  </body>
+</html>
