@@ -33,8 +33,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
-exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = void 0;
+exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
+exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = void 0;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const cj = __importStar(require("./cjClient"));
@@ -629,6 +629,101 @@ exports.cjConfirmOrder = functions.https.onCall(async (data, context) => {
         wrapError(error);
     }
 });
+// ==================== دفع طلب CJ من الرصيد ====================
+exports.cjPayOrder = functions.https.onCall(async (data, context) => {
+    var _a;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    if (!data.orderId)
+        throw new functions.https.HttpsError("invalid-argument", "orderId مطلوب");
+    try {
+        return await cj.payCJOrderBalance(data.orderId);
+    }
+    catch (error) {
+        wrapError(error);
+    }
+});
+/**
+ * إكمال الطلبات العالقة في CJ.
+ *
+ * الطلب في CJ يحتاج ثلاث خطوات: إنشاء ← تأكيد ← دفع. الطلبات التي أُنشئت
+ * قبل إضافة خطوتَي التأكيد والدفع بقيت عالقة ولم يُنفّذها CJ — هذه الدالة
+ * تكمل ما ينقصها. الدفع لا يتم إلا بطلب صريح لأنه يخصم من رصيدك.
+ */
+exports.cjCompleteStuckOrders = functions
+    .runWith({ timeoutSeconds: 540, memory: "512MB" })
+    .https.onCall(async (data, context) => {
+    var _a;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    const pay = (data === null || data === void 0 ? void 0 : data.pay) === true;
+    const db = admin.firestore();
+    const snap = await db
+        .collection("orders")
+        .where("isCJOrder", "==", true)
+        .where("cjOrderStatus", "in", ["CREATED", "CONFIRMED"])
+        .limit(100)
+        .get();
+    const results = [];
+    for (const doc of snap.docs) {
+        const order = doc.data();
+        const cjOrderId = order.cjOrderId;
+        if (!cjOrderId)
+            continue;
+        try {
+            // ١) التأكيد إن لم يتم بعد
+            if (order.cjOrderStatus === "CREATED") {
+                const confirmRes = await cj.confirmCJOrder(cjOrderId);
+                if (!(confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.result)) {
+                    results.push({
+                        orderId: doc.id,
+                        cjOrderId,
+                        action: "confirm-failed",
+                        error: (confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.message) || "سبب غير معروف",
+                    });
+                    continue;
+                }
+                await doc.ref.update({
+                    cjOrderStatus: "CONFIRMED",
+                    cjConfirmedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                });
+            }
+            if (!pay) {
+                results.push({ orderId: doc.id, cjOrderId, action: "confirmed" });
+                continue;
+            }
+            // ٢) الدفع — يخصم من الرصيد
+            const payRes = await cj.payCJOrderBalance(cjOrderId);
+            if (!(payRes === null || payRes === void 0 ? void 0 : payRes.result)) {
+                results.push({
+                    orderId: doc.id,
+                    cjOrderId,
+                    action: "pay-failed",
+                    error: (payRes === null || payRes === void 0 ? void 0 : payRes.message) || "سبب غير معروف",
+                });
+                continue;
+            }
+            await doc.ref.update({
+                cjOrderStatus: "PAID",
+                cjPaymentPending: false,
+                cjPaidAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            results.push({ orderId: doc.id, cjOrderId, action: "paid" });
+        }
+        catch (error) {
+            const msg = error instanceof Error ? error.message : "خطأ";
+            results.push({ orderId: doc.id, cjOrderId, action: "error", error: msg });
+        }
+    }
+    return {
+        total: snap.size,
+        confirmed: results.filter((r) => r.action === "confirmed").length,
+        paid: results.filter((r) => r.action === "paid").length,
+        failed: results.filter((r) => r.action.includes("failed") || r.action === "error")
+            .length,
+        results,
+    };
+});
 // ==================== قائمة طلبات CJ ====================
 exports.cjListOrders = functions.https.onCall(async (data, context) => {
     var _a;
@@ -780,22 +875,108 @@ exports.onOrderCreated = functions.firestore
             products: cjItems,
         };
         const result = await cj.createCJOrder(cjOrderData);
-        if (result.result && result.data) {
+        if (!(result === null || result === void 0 ? void 0 : result.result) || !(result === null || result === void 0 ? void 0 : result.data)) {
+            const msg = (result === null || result === void 0 ? void 0 : result.message) || "سبب غير معروف";
+            console.error(`CJ order creation failed for ${orderId}: ${msg}`);
             await snap.ref.update({
-                isCJOrder: true,
-                cjOrderId: result.data.orderId || "",
-                cjOrderNum: result.data.orderNum || "",
-                cjOrderStatus: "CREATED",
+                cjForwardError: `فشل إنشاء الطلب في CJ: ${msg}`,
+                cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             });
-            console.log(`CJ order created for Firestore order ${orderId}`);
+            return;
         }
-        else {
-            console.error(`CJ order creation failed for ${orderId}:`, result.message);
+        const cjOrderId = result.data.orderId || "";
+        await snap.ref.update({
+            isCJOrder: true,
+            cjOrderId,
+            cjOrderNum: result.data.orderNum || "",
+            cjOrderStatus: "CREATED",
+            cjForwardError: admin.firestore.FieldValue.delete(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        console.log(`CJ order created for Firestore order ${orderId}`);
+        if (!cjOrderId) {
+            console.error(`CJ returned no orderId for ${orderId} — cannot confirm`);
+            return;
+        }
+        // ===== تأكيد الطلب =====
+        // إنشاء الطلب وحده لا يكفي: يبقى في حالة السلة حتى يُؤكَّد ثم يُدفع.
+        // بدون هاتين الخطوتين لا يصل الطلب إلى تنفيذ CJ إطلاقاً.
+        try {
+            const confirmRes = await cj.confirmCJOrder(cjOrderId);
+            if (!(confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.result)) {
+                const msg = (confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.message) || "سبب غير معروف";
+                console.error(`CJ confirm failed for ${orderId}: ${msg}`);
+                await snap.ref.update({
+                    cjForwardError: `تم إنشاء الطلب لكن فشل تأكيده: ${msg}`,
+                    cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+                });
+                return;
+            }
+            await snap.ref.update({
+                cjOrderStatus: "CONFIRMED",
+                cjConfirmedAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            console.log(`CJ order confirmed for ${orderId}`);
+        }
+        catch (error) {
+            const msg = error instanceof Error ? error.message : "خطأ";
+            console.error(`Error confirming CJ order for ${orderId}:`, msg);
+            await snap.ref.update({
+                cjForwardError: `تم إنشاء الطلب لكن فشل تأكيده: ${msg}`,
+                cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            return;
+        }
+        // ===== الدفع من الرصيد =====
+        // يخصم من رصيدك في CJ فعلياً، لذا لا يعمل إلا بتفعيل صريح من الإعدادات.
+        if (!settings.autoPayOrders) {
+            console.log(`CJ order ${cjOrderId} awaiting payment (autoPayOrders disabled)`);
+            await snap.ref.update({
+                cjPaymentPending: true,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            return;
+        }
+        try {
+            const payRes = await cj.payCJOrderBalance(cjOrderId);
+            if (!(payRes === null || payRes === void 0 ? void 0 : payRes.result)) {
+                const msg = (payRes === null || payRes === void 0 ? void 0 : payRes.message) || "سبب غير معروف";
+                console.error(`CJ payment failed for ${orderId}: ${msg}`);
+                await snap.ref.update({
+                    cjPaymentPending: true,
+                    cjForwardError: `الطلب مؤكَّد لكن فشل الدفع: ${msg}`,
+                    cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+                });
+                return;
+            }
+            await snap.ref.update({
+                cjOrderStatus: "PAID",
+                cjPaymentPending: false,
+                cjPaidAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            console.log(`CJ order paid for ${orderId} — CJ will now fulfil it`);
+        }
+        catch (error) {
+            const msg = error instanceof Error ? error.message : "خطأ";
+            console.error(`Error paying CJ order for ${orderId}:`, msg);
+            await snap.ref.update({
+                cjPaymentPending: true,
+                cjForwardError: `الطلب مؤكَّد لكن فشل الدفع: ${msg}`,
+                cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
         }
     }
     catch (error) {
-        console.error(`Error creating CJ order for ${orderId}:`, error);
+        const msg = error instanceof Error ? error.message : "خطأ";
+        console.error(`Error creating CJ order for ${orderId}:`, msg);
+        await snap.ref.update({
+            cjForwardError: `فشل إرسال الطلب إلى CJ: ${msg}`,
+            cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
     }
 });
 // ==================== إرسال إيميل عند تحديث حالة الطلب ====================

@@ -44,6 +44,7 @@ exports.getProductInventory = getProductInventory;
 exports.getCJCategories = getCJCategories;
 exports.createCJOrder = createCJOrder;
 exports.confirmCJOrder = confirmCJOrder;
+exports.payCJOrderBalance = payCJOrderBalance;
 exports.listCJOrders = listCJOrders;
 exports.queryCJOrder = queryCJOrder;
 exports.calculateFreight = calculateFreight;
@@ -317,8 +318,19 @@ async function createCJOrder(orderData) {
         payType: 2, // Balance payment
     });
 }
+/**
+ * تأكيد الطلب — ينقله من حالة السلة إلى مؤكَّد، وهي خطوة لازمة قبل الدفع.
+ * بدونها يبقى الطلب معلّقاً في CJ ولا يُنفَّذ أبداً.
+ */
 async function confirmCJOrder(orderId) {
     return cjRequest("/shopping/order/confirmOrder", "PATCH", { orderId });
+}
+/**
+ * دفع الطلب من رصيد الحساب — الخطوة التي تُطلق التنفيذ فعلياً.
+ * توثيق CJ: «بمجرد اكتمال الدفع يرتّب CJ الشحن من تلقاء نفسه».
+ */
+async function payCJOrderBalance(orderId) {
+    return cjRequest("/shopping/pay/payBalance", "POST", { orderId });
 }
 async function listCJOrders(params) {
     return cjRequest("/shopping/order/list", "GET", undefined, {

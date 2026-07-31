@@ -430,8 +430,20 @@ export async function createCJOrder(orderData: {
   });
 }
 
+/**
+ * تأكيد الطلب — ينقله من حالة السلة إلى مؤكَّد، وهي خطوة لازمة قبل الدفع.
+ * بدونها يبقى الطلب معلّقاً في CJ ولا يُنفَّذ أبداً.
+ */
 export async function confirmCJOrder(orderId: string): Promise<unknown> {
   return cjRequest("/shopping/order/confirmOrder", "PATCH", { orderId });
+}
+
+/**
+ * دفع الطلب من رصيد الحساب — الخطوة التي تُطلق التنفيذ فعلياً.
+ * توثيق CJ: «بمجرد اكتمال الدفع يرتّب CJ الشحن من تلقاء نفسه».
+ */
+export async function payCJOrderBalance(orderId: string): Promise<unknown> {
+  return cjRequest("/shopping/pay/payBalance", "POST", { orderId });
 }
 
 export async function listCJOrders(params: {
