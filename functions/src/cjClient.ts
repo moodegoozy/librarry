@@ -533,20 +533,80 @@ export async function resolveLogistic(params: {
   products: { vid: string; quantity: number }[];
   preferred?: string;
   zip?: string;
-}): Promise<{ logisticName: string; options: CJLogisticOption[] }> {
-  const res = (await calculateFreight({
-    startCountryCode: params.startCountryCode,
-    endCountryCode: params.endCountryCode,
-    products: params.products,
-  })) as { result?: boolean; message?: string; data?: CJLogisticOption[] };
+}): Promise<{
+  logisticName: string;
+  options: CJLogisticOption[];
+  warehouse: string;
+}> {
+  console.log(
+    "CJ freight request:",
+    JSON.stringify({
+      end: params.endCountryCode,
+      products: params.products,
+    }),
+  );
 
-  const options = Array.isArray(res?.data) ? res.data : [];
+  // المستودع المُعدّ قد لا يخزّن هذا المنتج، فنسأل عن مستودعات فيها مخزون
+  // فعلي ونجرّبها بالترتيب. الاكتفاء بمستودع ثابت يُرجع قائمة شحن فارغة.
+  const candidates: string[] = [];
+  const addCandidate = (code?: string) => {
+    const c = (code || "").trim().toUpperCase();
+    if (c && !candidates.includes(c)) candidates.push(c);
+  };
 
-  if (!res?.result || options.length === 0) {
+  addCandidate(params.startCountryCode);
+
+  for (const product of params.products) {
+    try {
+      const inv = (await getProductInventory(product.vid)) as {
+        result?: boolean;
+        data?: { countryCode?: string; totalInventoryNum?: number }[];
+      };
+
+      if (inv?.result && Array.isArray(inv.data)) {
+        inv.data
+          .filter((w) => (w.totalInventoryNum ?? 0) > 0)
+          .forEach((w) => addCandidate(w.countryCode));
+      }
+    } catch (error) {
+      console.warn(
+        `CJ: تعذّر جلب مخزون ${product.vid} لتحديد المستودع`,
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
+  // مستودعات شائعة كملاذ أخير
+  ["CN", "US"].forEach(addCandidate);
+
+  const attempts: string[] = [];
+  let options: CJLogisticOption[] = [];
+  let warehouse = params.startCountryCode;
+
+  for (const candidate of candidates) {
+    const res = (await calculateFreight({
+      startCountryCode: candidate,
+      endCountryCode: params.endCountryCode,
+      products: params.products,
+    })) as { result?: boolean; message?: string; data?: CJLogisticOption[] };
+
+    const found = Array.isArray(res?.data) ? res.data : [];
+    attempts.push(`${candidate}:${found.length}`);
+
+    if (res?.result && found.length > 0) {
+      options = found;
+      warehouse = candidate;
+      break;
+    }
+  }
+
+  console.log(`CJ freight attempts (warehouse:options) → ${attempts.join(", ")}`);
+
+  if (options.length === 0) {
     throw new CJApiError(
-      `لا توجد شركة شحن متاحة من ${params.startCountryCode} إلى ${
-        params.endCountryCode
-      }: ${res?.message || "قائمة فارغة"}`,
+      `لا توجد شركة شحن متاحة إلى ${params.endCountryCode}. ` +
+        `جُرّبت المستودعات: ${attempts.join(", ")}. ` +
+        `تحقّق أن معرّف المتغيّر (vid) صحيح وأن المنتج يُشحن للسعودية.`,
       undefined,
       undefined,
       "/logistic/freightCalculate",
@@ -560,7 +620,7 @@ export async function resolveLogistic(params: {
         o.logisticName &&
         o.logisticName.toLowerCase() === params.preferred!.toLowerCase(),
     );
-    if (match) return { logisticName: match.logisticName, options };
+    if (match) return { logisticName: match.logisticName, options, warehouse };
   }
 
   // وإلا الأرخص
@@ -572,7 +632,7 @@ export async function resolveLogistic(params: {
         (b.logisticPrice ?? Number.MAX_VALUE),
     )[0];
 
-  return { logisticName: cheapest.logisticName, options };
+  return { logisticName: cheapest.logisticName, options, warehouse };
 }
 
 // ==================== Payment ====================

@@ -33,8 +33,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
-exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = void 0;
+exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
+exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = void 0;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const cj = __importStar(require("./cjClient"));
@@ -629,6 +629,93 @@ exports.cjConfirmOrder = functions.https.onCall(async (data, context) => {
         wrapError(error);
     }
 });
+/**
+ * تشخيص منتج CJ: يكشف بالضبط لماذا يفشل إرسال طلبه.
+ * يُظهر المعرّفات المخزّنة، ومخزون CJ الحقيقي، وخيارات الشحن من كل مستودع.
+ */
+exports.cjDiagnoseProduct = functions
+    .runWith({ timeoutSeconds: 300 })
+    .https.onCall(async (data, context) => {
+    var _a;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    const productId = data === null || data === void 0 ? void 0 : data.productId;
+    if (!productId) {
+        throw new functions.https.HttpsError("invalid-argument", "معرّف المنتج مطلوب");
+    }
+    const doc = await admin.firestore().doc(`products/${productId}`).get();
+    if (!doc.exists) {
+        throw new functions.https.HttpsError("not-found", "المنتج غير موجود");
+    }
+    const p = doc.data() || {};
+    const vid = p.cjVariantId || "";
+    const report = {
+        name: p.name,
+        isCJProduct: !!p.isCJProduct,
+        cjProductId: p.cjProductId || null,
+        cjVariantId: vid || null,
+        hasVariants: !!p.hasVariants,
+        variantCount: Array.isArray(p.variants) ? p.variants.length : 0,
+    };
+    if (!vid) {
+        report.verdict =
+            "المنتج بلا معرّف متغيّر (vid) — أعد استيراده من صفحة منتجات CJ.";
+        return report;
+    }
+    // مخزون CJ لهذا المتغيّر
+    try {
+        const inv = await cj.getProductInventory(vid);
+        report.inventory = (inv === null || inv === void 0 ? void 0 : inv.result)
+            ? (inv.data || []).map((w) => {
+                var _a, _b;
+                return ({
+                    countryCode: w.countryCode,
+                    total: (_b = (_a = w.totalInventoryNum) !== null && _a !== void 0 ? _a : w.storageNum) !== null && _b !== void 0 ? _b : 0,
+                });
+            })
+            : { error: (inv === null || inv === void 0 ? void 0 : inv.message) || "فشل" };
+    }
+    catch (error) {
+        report.inventory = {
+            error: error instanceof Error ? error.message : "خطأ",
+        };
+    }
+    // خيارات الشحن للسعودية من عدة مستودعات
+    const warehouses = Array.isArray(report.inventory)
+        ? Array.from(new Set(report.inventory
+            .map((w) => w.countryCode)
+            .filter((c) => !!c)))
+        : [];
+    ["CN", "US"].forEach((c) => {
+        if (!warehouses.includes(c))
+            warehouses.push(c);
+    });
+    const freight = {};
+    for (const wh of warehouses) {
+        try {
+            const res = await cj.calculateFreight({
+                startCountryCode: wh,
+                endCountryCode: "SA",
+                products: [{ vid, quantity: 1 }],
+            });
+            freight[wh] = (res === null || res === void 0 ? void 0 : res.result)
+                ? (res.data || []).map((o) => ({
+                    logisticName: o.logisticName,
+                    price: o.logisticPrice,
+                    aging: o.logisticAging,
+                }))
+                : { error: (res === null || res === void 0 ? void 0 : res.message) || "فشل" };
+        }
+        catch (error) {
+            freight[wh] = { error: error instanceof Error ? error.message : "خطأ" };
+        }
+    }
+    report.freightToSA = freight;
+    const anyOption = Object.values(freight).some((v) => Array.isArray(v) && v.length > 0);
+    report.verdict = anyOption
+        ? "يوجد شحن متاح — الطلب يجب أن ينجح الآن."
+        : "CJ لا يوفّر شحناً لهذا المنتج إلى السعودية من أي مستودع. اختر منتجاً آخر أو راجع CJ.";
+    return report;
+});
 // ==================== دفع طلب CJ من الرصيد ====================
 exports.cjPayOrder = functions.https.onCall(async (data, context) => {
     var _a;
@@ -854,25 +941,47 @@ exports.onOrderCreated = functions.firestore
     }
     // البحث عن منتجات CJ في الطلب
     const cjItems = [];
+    const missingVid = [];
     for (const item of order.items || []) {
         const productDoc = await admin
             .firestore()
             .doc(`products/${item.productId}`)
             .get();
         const product = productDoc.data();
-        if ((product === null || product === void 0 ? void 0 : product.isCJProduct) && (product === null || product === void 0 ? void 0 : product.cjVariantId)) {
-            cjItems.push({
-                vid: product.cjVariantId,
-                quantity: item.quantity,
-            });
+        if (!(product === null || product === void 0 ? void 0 : product.isCJProduct))
+            continue;
+        if (!product.cjVariantId) {
+            // مستورد بلا معرّف متغيّر — لا يمكن طلبه من CJ
+            missingVid.push(product.name || item.productId);
+            continue;
         }
+        cjItems.push({ vid: product.cjVariantId, quantity: item.quantity });
+    }
+    if (missingVid.length > 0) {
+        console.error(`Order ${orderId}: منتجات CJ بلا cjVariantId: ${missingVid.join(", ")}`);
+        await snap.ref.update({
+            isCJOrder: true,
+            cjOrderStatus: "FAILED",
+            cjForwardError: `هذه المنتجات مستوردة بدون معرّف متغيّر (vid) فلا يمكن طلبها من CJ: ` +
+                `${missingVid.join("، ")}. أعد استيرادها من صفحة منتجات CJ.`,
+            cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
     }
     if (cjItems.length === 0)
-        return; // لا يوجد منتجات CJ
+        return; // لا يوجد منتجات CJ صالحة
+    // نُعلّم الطلب كطلب CJ فوراً — حتى لو فشل الإرسال يبقى ظاهراً في
+    // قسم طلبات CJ مع سبب الفشل، بدل أن يختفي من اللوحة تماماً.
+    await snap.ref.update({
+        isCJOrder: true,
+        cjOrderStatus: "FORWARDING",
+        cjItemsVids: cjItems.map((i) => i.vid),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
     // إنشاء الطلب في CJ
     try {
         const address = order.address || {};
-        const warehouse = settings.defaultWarehouse || "CN";
+        let warehouse = settings.defaultWarehouse || "CN";
         // شركة الشحن لا يمكن تثبيتها: توفّرها يعتمد على المنتج والوجهة.
         // نسأل CJ عن المتاح فعلاً، وإلا رفض تأكيد الطلب بـ«Logistic not found».
         let logisticName;
@@ -884,12 +993,15 @@ exports.onOrderCreated = functions.firestore
                 preferred: settings.defaultLogistic,
             });
             logisticName = resolved.logisticName;
-            console.log(`CJ logistic for ${orderId}: ${logisticName} (من ${resolved.options.length} خيار)`);
+            // نشحن من المستودع الذي وُجد فيه شحن فعلي، لا من المُعدّ افتراضياً
+            warehouse = resolved.warehouse;
+            console.log(`CJ logistic for ${orderId}: ${logisticName} من مستودع ${warehouse} (${resolved.options.length} خيار)`);
         }
         catch (error) {
             const msg = error instanceof Error ? error.message : "خطأ";
             console.error(`CJ logistic resolution failed for ${orderId}: ${msg}`);
             await snap.ref.update({
+                cjOrderStatus: "FAILED",
                 cjForwardError: `تعذّر تحديد شركة شحن متاحة: ${msg}`,
                 cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -916,6 +1028,7 @@ exports.onOrderCreated = functions.firestore
             const msg = (result === null || result === void 0 ? void 0 : result.message) || "سبب غير معروف";
             console.error(`CJ order creation failed for ${orderId}: ${msg}`);
             await snap.ref.update({
+                cjOrderStatus: "FAILED",
                 cjForwardError: `فشل إنشاء الطلب في CJ: ${msg}`,
                 cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
