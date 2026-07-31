@@ -310,3 +310,59 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* لوحة «طلباتك في حساب CJ» — تُجلب من الـ API مباشرة */
+.cj-side-panel {
+  margin: 18px 0;
+  padding: 18px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(12, 35, 64, 0.06);
+}
+
+.cj-side-panel h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  font-size: 1rem;
+  color: var(--dark);
+}
+
+.cj-side-empty {
+  color: var(--gray);
+  font-size: 0.9rem;
+}
+
+.cj-side-table {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-x: auto;
+}
+
+.cj-side-row {
+  display: grid;
+  grid-template-columns: 1.6fr 1.6fr 1fr 0.8fr;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 0.86rem;
+  align-items: center;
+  min-width: 560px;
+}
+
+.cj-side-row:nth-child(even) {
+  background: #f8fafc;
+}
+
+.cj-side-head {
+  background: var(--primary);
+  color: #fff;
+  font-weight: 700;
+}
+
+.cj-side-head:nth-child(even) {
+  background: var(--primary);
+}

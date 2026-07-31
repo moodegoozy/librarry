@@ -1463,13 +1463,24 @@ export const onOrderCreated = functions.firestore
           `CJ order confirmed for ${orderId} — should now appear under Awaiting Payment`,
         );
 
-        // نسأل CJ عن حالة الطلب كما يراها هو — هذا يحسم أين يقع الطلب
-        // في لوحتهم بدل التخمين من واجهة المستخدم.
+        // رقم الطلب الذي تبحث به في واجهة CJ هو cjOrderId (CJxxxx…)،
+        // وهو لا يرد في استجابة الإنشاء بل في تفاصيل الطلب — نجلبه
+        // ونحفظه ليظهر في لوحتنا ويمكن البحث به مباشرة عندهم.
         try {
           const detail: any = await cj.queryCJOrder(cjOrderId);
+          const d = detail?.data || {};
+
+          if (d.cjOrderId || d.cjOrderCode) {
+            await snap.ref.update({
+              cjOrderNum: d.cjOrderId || cjOrderNum,
+              cjOrderCode: d.cjOrderCode || null,
+              cjOrderStatus: d.orderStatus || "CONFIRMED",
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+          }
+
           console.log(
-            `CJ order detail for ${cjOrderId}:`,
-            JSON.stringify(detail?.data ?? detail),
+            `CJ order ${cjOrderId} → cjOrderId=${d.cjOrderId} status=${d.orderStatus}`,
           );
         } catch (error) {
           console.warn(

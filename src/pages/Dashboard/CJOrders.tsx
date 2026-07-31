@@ -10,11 +10,13 @@ import {
   X,
   Check,
   ExternalLink,
+  Server,
 } from "lucide-react";
 import {
   getCJBalance,
   getCJTracking,
   syncCJOrderStatuses,
+  listCJOrders,
 } from "../../services/cjDropshipping";
 import {
   subscribeToOrders,
@@ -37,6 +39,9 @@ const CJOrders: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [balance, setBalance] = useState<string | null>(null);
+  // طلبات كما يراها CJ نفسه (تُجلب من الـ API لا من قاعدتنا)
+  const [cjSideOrders, setCjSideOrders] = useState<Record<string, unknown>[] | null>(null);
+  const [loadingCjSide, setLoadingCjSide] = useState(false);
   const [toast, setToast] = useState<{
     message: string;
     type: "success" | "error";
@@ -88,6 +93,30 @@ const CJOrders: React.FC = () => {
   }, [fetchBalance]);
 
   // مزامنة حالات الطلبات مع CJ
+  /**
+   * جلب الطلبات من CJ مباشرة عبر الـ API.
+   * مفيد حين لا تعرض واجهة CJ الطلبات المُنشأة برمجياً — هنا نرى
+   * ما لديهم فعلاً بأرقامه وحالته.
+   */
+  const handleLoadCjSide = async () => {
+    setLoadingCjSide(true);
+    try {
+      const res = await listCJOrders({ pageNum: 1, pageSize: 30 });
+      const list = (res?.data?.list || []) as Record<string, unknown>[];
+      setCjSideOrders(list);
+      showToast(
+        list.length > 0
+          ? `تم جلب ${list.length} طلب من CJ`
+          : "لا توجد طلبات في حساب CJ",
+      );
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "خطأ";
+      showToast(msg, "error");
+    } finally {
+      setLoadingCjSide(false);
+    }
+  };
+
   const handleSync = async () => {
     setSyncing(true);
     try {
@@ -192,8 +221,58 @@ const CJOrders: React.FC = () => {
               </>
             )}
           </button>
+          <button
+            className="btn-sync"
+            onClick={handleLoadCjSide}
+            disabled={loadingCjSide}
+            title="يجلب الطلبات من حساب CJ مباشرة عبر الـ API"
+          >
+            {loadingCjSide ? (
+              <>
+                <Loader size={16} className="spinner" />
+                جاري الجلب...
+              </>
+            ) : (
+              <>
+                <Server size={16} />
+                اعرض طلباتي في CJ
+              </>
+            )}
+          </button>
         </div>
       </div>
+
+      {/* الطلبات كما يراها CJ */}
+      {cjSideOrders !== null && (
+        <div className="cj-side-panel">
+          <h3>
+            <Server size={18} /> طلباتك في حساب CJ ({cjSideOrders.length})
+          </h3>
+          {cjSideOrders.length === 0 ? (
+            <p className="cj-side-empty">لا توجد طلبات في حساب CJ.</p>
+          ) : (
+            <div className="cj-side-table">
+              <div className="cj-side-row cj-side-head">
+                <span>رقم الطلب عندنا</span>
+                <span>رقم CJ</span>
+                <span>الحالة</span>
+                <span>المبلغ</span>
+              </div>
+              {cjSideOrders.map((o, i) => (
+                <div className="cj-side-row" key={String(o.orderId) || i}>
+                  <span>{String(o.orderNum ?? "-")}</span>
+                  <span dir="ltr">{String(o.cjOrderId ?? o.orderId ?? "-")}</span>
+                  <span>
+                    {CJ_STATUS_MAP[String(o.orderStatus)] ??
+                      String(o.orderStatus ?? "-")}
+                  </span>
+                  <span>${String(o.orderAmount ?? "-")}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* بطاقة الرصيد */}
       {balance !== null && (

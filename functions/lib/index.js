@@ -1065,7 +1065,7 @@ exports.cjGetBalance = functions.https.onCall(async (_data, context) => {
 exports.onOrderCreated = functions.firestore
     .document("orders/{orderId}")
     .onCreate(async (snap, context) => {
-    var _a, _b, _c;
+    var _a, _b;
     const order = snap.data();
     const orderId = context.params.orderId;
     // خصم المخزون يتم من السيرفر لتجاوز قيود صلاحيات العميل
@@ -1271,11 +1271,21 @@ exports.onOrderCreated = functions.firestore
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
             });
             console.log(`CJ order confirmed for ${orderId} — should now appear under Awaiting Payment`);
-            // نسأل CJ عن حالة الطلب كما يراها هو — هذا يحسم أين يقع الطلب
-            // في لوحتهم بدل التخمين من واجهة المستخدم.
+            // رقم الطلب الذي تبحث به في واجهة CJ هو cjOrderId (CJxxxx…)،
+            // وهو لا يرد في استجابة الإنشاء بل في تفاصيل الطلب — نجلبه
+            // ونحفظه ليظهر في لوحتنا ويمكن البحث به مباشرة عندهم.
             try {
                 const detail = await cj.queryCJOrder(cjOrderId);
-                console.log(`CJ order detail for ${cjOrderId}:`, JSON.stringify((_c = detail === null || detail === void 0 ? void 0 : detail.data) !== null && _c !== void 0 ? _c : detail));
+                const d = (detail === null || detail === void 0 ? void 0 : detail.data) || {};
+                if (d.cjOrderId || d.cjOrderCode) {
+                    await snap.ref.update({
+                        cjOrderNum: d.cjOrderId || cjOrderNum,
+                        cjOrderCode: d.cjOrderCode || null,
+                        cjOrderStatus: d.orderStatus || "CONFIRMED",
+                        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    });
+                }
+                console.log(`CJ order ${cjOrderId} → cjOrderId=${d.cjOrderId} status=${d.orderStatus}`);
             }
             catch (error) {
                 console.warn(`تعذّر جلب تفاصيل طلب CJ ${cjOrderId}:`, error instanceof Error ? error.message : error);
