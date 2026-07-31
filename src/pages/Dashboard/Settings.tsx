@@ -9,6 +9,7 @@ import {
   Loader,
   Clock,
   Mail,
+  Languages,
 } from "lucide-react";
 import { useStore } from "../../store/useStore";
 import { getSettings, updateSettings } from "../../services/firestore";
@@ -27,6 +28,12 @@ import {
   testTapConnection,
   getTapSettings,
 } from "../../services/tap";
+import {
+  translateProducts,
+  getTranslateSettings,
+  saveTranslateSettings,
+  testTranslateConnection,
+} from "../../services/translate";
 import {
   updatePassword,
   EmailAuthProvider,
@@ -115,6 +122,16 @@ const Settings: React.FC = () => {
     isLive: false,
   });
 
+  // الترجمة الذكية
+  const [aiSettings, setAiSettings] = useState({ apiKey: "" });
+  const [aiSaved, setAiSaved] = useState({
+    hasApiKey: false,
+    apiKeyMasked: "",
+    pendingCount: 0,
+  });
+  const [aiLoading, setAiLoading] = useState(false);
+  const [translating, setTranslating] = useState(false);
+
   const [emailSettings, setEmailSettings] = useState({
     smtpHost: "",
     smtpPort: 587,
@@ -192,6 +209,13 @@ const Settings: React.FC = () => {
       } catch (error) {
         console.error("Error fetching Tamara settings:", error);
       }
+
+      try {
+        const ai = await getTranslateSettings();
+        setAiSaved(ai);
+      } catch (error) {
+        console.error("Error fetching AI settings:", error);
+      }
     };
     fetchGateways();
   }, []);
@@ -213,6 +237,66 @@ const Settings: React.FC = () => {
       alert("حدث خطأ أثناء حفظ الإعدادات");
     } finally {
       setLoading(false);
+    }
+  };
+
+  // ==================== الترجمة الذكية ====================
+  const refreshAiSettings = async () => {
+    try {
+      setAiSaved(await getTranslateSettings());
+    } catch (error) {
+      console.error("Error refreshing AI settings:", error);
+    }
+  };
+
+  const handleTestAi = async () => {
+    if (!aiSettings.apiKey && !aiSaved.hasApiKey) {
+      alert("يرجى إدخال مفتاح API");
+      return;
+    }
+    setAiLoading(true);
+    try {
+      const result = await testTranslateConnection(
+        aiSettings.apiKey || undefined,
+      );
+      alert(result.success ? `✓ ${result.message}` : `فشل: ${result.message}`);
+    } catch (error: any) {
+      alert(`فشل الاتصال: ${error.message || "خطأ غير معروف"}`);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleSaveAi = async () => {
+    if (!aiSettings.apiKey && !aiSaved.hasApiKey) {
+      alert("يرجى إدخال مفتاح API");
+      return;
+    }
+    setAiLoading(true);
+    try {
+      await saveTranslateSettings(aiSettings.apiKey);
+      setAiSettings({ apiKey: "" });
+      await refreshAiSettings();
+      alert("تم حفظ مفتاح الترجمة بنجاح");
+    } catch (error: any) {
+      alert(`فشل الحفظ: ${error.message || "خطأ غير معروف"}`);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleTranslateNow = async () => {
+    setTranslating(true);
+    try {
+      const res = await translateProducts({ limit: 50 });
+      const parts = [`تمت ترجمة ${res.translated} منتج`];
+      if (res.failed) parts.push(`فشل ${res.failed}`);
+      alert(parts.join(" • "));
+      await refreshAiSettings();
+    } catch (error: any) {
+      alert(`فشل الترجمة: ${error.message || "خطأ غير معروف"}`);
+    } finally {
+      setTranslating(false);
     }
   };
 
@@ -1060,6 +1144,113 @@ const Settings: React.FC = () => {
                   </div>
                   {tapSettings.isConnected && (
                     <p className="success-text">✓ متصل بتاب</p>
+                  )}
+                </div>
+
+                {/* الترجمة الذكية */}
+                <div className="tabby-settings">
+                  <h3>
+                    <Languages size={18} />
+                    الترجمة الذكية للمنتجات
+                  </h3>
+                  <p className="settings-hint">
+                    منتجات CJ تُستورد بأسماء إنجليزية. تترجمها هذه الخدمة إلى
+                    عربية طبيعية تلقائياً عبر Claude. احصل على مفتاح API من{" "}
+                    <a
+                      href="https://console.anthropic.com/settings/keys"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      console.anthropic.com
+                    </a>
+                    .
+                  </p>
+
+                  <div className="form-group">
+                    <label>مفتاح Anthropic API</label>
+                    <input
+                      type="password"
+                      value={aiSettings.apiKey}
+                      onChange={(e) =>
+                        setAiSettings((prev) => ({
+                          ...prev,
+                          apiKey: e.target.value.trim(),
+                        }))
+                      }
+                      placeholder={
+                        aiSaved.hasApiKey
+                          ? aiSaved.apiKeyMasked
+                          : "sk-ant-xxxxx..."
+                      }
+                      dir="ltr"
+                    />
+                    {aiSaved.hasApiKey && (
+                      <small
+                        style={{
+                          display: "block",
+                          marginTop: "6px",
+                          color: "var(--success)",
+                          fontWeight: 600,
+                        }}
+                      >
+                        ✓ مفتاح محفوظ — اتركه فارغاً للإبقاء عليه، أو اكتب
+                        مفتاحاً جديداً لاستبداله
+                      </small>
+                    )}
+                  </div>
+
+                  <div className="tabby-actions">
+                    <button
+                      className="btn btn-outline"
+                      onClick={handleTestAi}
+                      disabled={aiLoading}
+                    >
+                      {aiLoading ? (
+                        <Loader className="spinner" size={16} />
+                      ) : (
+                        "اختبار الاتصال"
+                      )}
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      onClick={handleSaveAi}
+                      disabled={aiLoading}
+                    >
+                      {aiLoading ? (
+                        <Loader className="spinner" size={16} />
+                      ) : (
+                        "حفظ المفتاح"
+                      )}
+                    </button>
+                  </div>
+
+                  {aiSaved.hasApiKey && (
+                    <div className="translate-run">
+                      <p className="settings-hint" style={{ marginTop: "18px" }}>
+                        {aiSaved.pendingCount > 0
+                          ? `${aiSaved.pendingCount} منتج بحاجة لترجمة`
+                          : "كل المنتجات مترجمة ✓"}
+                      </p>
+                      {aiSaved.pendingCount > 0 && (
+                        <button
+                          className="btn btn-primary"
+                          onClick={handleTranslateNow}
+                          disabled={translating}
+                        >
+                          {translating ? (
+                            <>
+                              <Loader className="spinner" size={16} />
+                              جاري الترجمة...
+                            </>
+                          ) : (
+                            <>
+                              <Languages size={16} />
+                              ترجم المنتجات الآن
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

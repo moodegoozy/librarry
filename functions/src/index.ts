@@ -4,6 +4,7 @@ import * as cj from "./cjClient";
 import * as yakkyofy from "./yakkyofyClient";
 import * as paypal from "./paypalClient";
 import * as tamara from "./tamaraClient";
+import * as translate from "./translateClient";
 import { scrapeAmazonProduct, scrapeAmazonWithApi } from "./amazonScraper";
 import { sendOrderConfirmationEmail, sendOrderStatusUpdateEmail } from "./emailService";
 import { randomBytes, createHash } from "crypto";
@@ -159,6 +160,179 @@ export const cjGetProductInventory = functions.https.onCall(
       wrapError(error);
     }
   },
+);
+
+// ==================== الترجمة الذكية لأسماء المنتجات ====================
+
+/**
+ * ترجمة أسماء المنتجات المستوردة إلى العربية.
+ *
+ * يعمل على المنتجات المعلَّمة needsTranslation (المستوردة من CJ بأسماء
+ * إنجليزية)، أو على معرّفات محدّدة. الترجمة تتم دفعات لتقليل الطلبات.
+ */
+export const translateProducts = functions
+  .runWith({ timeoutSeconds: 540, memory: "512MB" })
+  .https.onCall(async (data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    const db = admin.firestore();
+    const explicitIds: string[] = Array.isArray(data?.productIds)
+      ? data.productIds.filter((p: unknown): p is string => typeof p === "string")
+      : [];
+    const limit = Math.min(Number(data?.limit) || 50, 200);
+
+    // ١) تجميع المنتجات المطلوب ترجمتها
+    let docs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+
+    if (explicitIds.length > 0) {
+      const snaps = await db.getAll(
+        ...explicitIds.map((id) => db.doc(`products/${id}`))
+      );
+      docs = snaps.filter(
+        (s) => s.exists
+      ) as unknown as FirebaseFirestore.QueryDocumentSnapshot[];
+    } else {
+      const snap = await db
+        .collection("products")
+        .where("needsTranslation", "==", true)
+        .limit(limit)
+        .get();
+      docs = snap.docs;
+    }
+
+    if (docs.length === 0) {
+      return { translated: 0, failed: 0, message: "لا توجد منتجات بحاجة لترجمة" };
+    }
+
+    const items = docs.map((doc) => {
+      const d = doc.data();
+      return {
+        id: doc.id,
+        nameEn: String(d.nameEn || d.name || ""),
+        descriptionEn: String(d.description || ""),
+      };
+    });
+
+    // ٢) الترجمة دفعات
+    let translated = 0;
+    let failed = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < items.length; i += translate.TRANSLATE_BATCH_SIZE) {
+      const batch = items.slice(i, i + translate.TRANSLATE_BATCH_SIZE);
+
+      try {
+        const results = await translate.translateBatch(batch);
+        const byId = new Map(results.map((r) => [r.id, r]));
+
+        // ٣) الحفظ — دفعة كتابة واحدة لكل دفعة ترجمة
+        const writeBatch = db.batch();
+        let writes = 0;
+
+        for (const item of batch) {
+          const result = byId.get(item.id);
+          if (!result) {
+            failed++;
+            continue;
+          }
+
+          const updates: Record<string, unknown> = {
+            name: result.name,
+            needsTranslation: false,
+            translatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          };
+
+          if (result.description && result.description.trim()) {
+            updates.description = result.description;
+          }
+
+          writeBatch.update(db.doc(`products/${item.id}`), updates);
+          writes++;
+        }
+
+        if (writes > 0) await writeBatch.commit();
+        translated += writes;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "خطأ غير متوقع";
+        console.error("Translate batch error:", msg);
+        errors.push(msg);
+        failed += batch.length;
+      }
+    }
+
+    return {
+      translated,
+      failed,
+      total: items.length,
+      ...(errors.length > 0 && { errors: errors.slice(0, 3) }),
+    };
+  });
+
+// ==================== الترجمة — حفظ المفتاح واختباره ====================
+export const translateSaveSettings = functions.https.onCall(
+  async (data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    const { apiKey } = data;
+
+    try {
+      const ref = admin.firestore().doc("settings/ai");
+      const existing = (await ref.get()).data() || {};
+      const finalKey = apiKey || existing.anthropicApiKey;
+
+      if (!finalKey) {
+        throw new functions.https.HttpsError(
+          "invalid-argument",
+          "مفتاح API مطلوب"
+        );
+      }
+
+      await ref.set(
+        {
+          anthropicApiKey: finalKey,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedBy: context.auth!.uid,
+        },
+        { merge: true }
+      );
+
+      return { success: true, message: "تم حفظ مفتاح الترجمة بنجاح" };
+    } catch (error) {
+      if (error instanceof functions.https.HttpsError) throw error;
+      wrapError(error);
+    }
+  }
+);
+
+export const translateGetSettings = functions.https.onCall(
+  async (_data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    const snap = await admin.firestore().doc("settings/ai").get();
+    const key: string = snap.data()?.anthropicApiKey || "";
+
+    // عدد المنتجات التي ما زالت بحاجة لترجمة
+    const pending = await admin
+      .firestore()
+      .collection("products")
+      .where("needsTranslation", "==", true)
+      .count()
+      .get();
+
+    return {
+      hasApiKey: !!key,
+      apiKeyMasked: maskKey(key),
+      pendingCount: pending.data().count,
+    };
+  }
+);
+
+export const translateTestConnection = functions.https.onCall(
+  async (data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+    return translate.testConnection(data?.apiKey || undefined);
+  }
 );
 
 // ==================== استيراد احترافي لمنتجات CJ ====================
@@ -1972,7 +2146,7 @@ const TAP_WEBHOOK_URL =
  */
 function maskKey(key: string): string {
   if (!key) return "";
-  const prefixes = ["sk_live_", "sk_test_", "pk_live_", "pk_test_"];
+  const prefixes = ["sk_live_", "sk_test_", "pk_live_", "pk_test_", "sk-ant-"];
   const prefix = prefixes.find((p) => key.startsWith(p)) || "";
   return `${prefix}••••••••${key.slice(-4)}`;
 }

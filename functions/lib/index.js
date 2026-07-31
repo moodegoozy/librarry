@@ -33,14 +33,15 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
-exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = void 0;
+exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
+exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = void 0;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const cj = __importStar(require("./cjClient"));
 const yakkyofy = __importStar(require("./yakkyofyClient"));
 const paypal = __importStar(require("./paypalClient"));
 const tamara = __importStar(require("./tamaraClient"));
+const translate = __importStar(require("./translateClient"));
 const amazonScraper_1 = require("./amazonScraper");
 const emailService_1 = require("./emailService");
 const crypto_1 = require("crypto");
@@ -180,6 +181,144 @@ exports.cjGetProductInventory = functions.https.onCall(async (data, context) => 
     catch (error) {
         wrapError(error);
     }
+});
+// ==================== الترجمة الذكية لأسماء المنتجات ====================
+/**
+ * ترجمة أسماء المنتجات المستوردة إلى العربية.
+ *
+ * يعمل على المنتجات المعلَّمة needsTranslation (المستوردة من CJ بأسماء
+ * إنجليزية)، أو على معرّفات محدّدة. الترجمة تتم دفعات لتقليل الطلبات.
+ */
+exports.translateProducts = functions
+    .runWith({ timeoutSeconds: 540, memory: "512MB" })
+    .https.onCall(async (data, context) => {
+    var _a;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    const db = admin.firestore();
+    const explicitIds = Array.isArray(data === null || data === void 0 ? void 0 : data.productIds)
+        ? data.productIds.filter((p) => typeof p === "string")
+        : [];
+    const limit = Math.min(Number(data === null || data === void 0 ? void 0 : data.limit) || 50, 200);
+    // ١) تجميع المنتجات المطلوب ترجمتها
+    let docs = [];
+    if (explicitIds.length > 0) {
+        const snaps = await db.getAll(...explicitIds.map((id) => db.doc(`products/${id}`)));
+        docs = snaps.filter((s) => s.exists);
+    }
+    else {
+        const snap = await db
+            .collection("products")
+            .where("needsTranslation", "==", true)
+            .limit(limit)
+            .get();
+        docs = snap.docs;
+    }
+    if (docs.length === 0) {
+        return { translated: 0, failed: 0, message: "لا توجد منتجات بحاجة لترجمة" };
+    }
+    const items = docs.map((doc) => {
+        const d = doc.data();
+        return {
+            id: doc.id,
+            nameEn: String(d.nameEn || d.name || ""),
+            descriptionEn: String(d.description || ""),
+        };
+    });
+    // ٢) الترجمة دفعات
+    let translated = 0;
+    let failed = 0;
+    const errors = [];
+    for (let i = 0; i < items.length; i += translate.TRANSLATE_BATCH_SIZE) {
+        const batch = items.slice(i, i + translate.TRANSLATE_BATCH_SIZE);
+        try {
+            const results = await translate.translateBatch(batch);
+            const byId = new Map(results.map((r) => [r.id, r]));
+            // ٣) الحفظ — دفعة كتابة واحدة لكل دفعة ترجمة
+            const writeBatch = db.batch();
+            let writes = 0;
+            for (const item of batch) {
+                const result = byId.get(item.id);
+                if (!result) {
+                    failed++;
+                    continue;
+                }
+                const updates = {
+                    name: result.name,
+                    needsTranslation: false,
+                    translatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                };
+                if (result.description && result.description.trim()) {
+                    updates.description = result.description;
+                }
+                writeBatch.update(db.doc(`products/${item.id}`), updates);
+                writes++;
+            }
+            if (writes > 0)
+                await writeBatch.commit();
+            translated += writes;
+        }
+        catch (error) {
+            const msg = error instanceof Error ? error.message : "خطأ غير متوقع";
+            console.error("Translate batch error:", msg);
+            errors.push(msg);
+            failed += batch.length;
+        }
+    }
+    return {
+        translated,
+        failed,
+        total: items.length,
+        ...(errors.length > 0 && { errors: errors.slice(0, 3) }),
+    };
+});
+// ==================== الترجمة — حفظ المفتاح واختباره ====================
+exports.translateSaveSettings = functions.https.onCall(async (data, context) => {
+    var _a;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    const { apiKey } = data;
+    try {
+        const ref = admin.firestore().doc("settings/ai");
+        const existing = (await ref.get()).data() || {};
+        const finalKey = apiKey || existing.anthropicApiKey;
+        if (!finalKey) {
+            throw new functions.https.HttpsError("invalid-argument", "مفتاح API مطلوب");
+        }
+        await ref.set({
+            anthropicApiKey: finalKey,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedBy: context.auth.uid,
+        }, { merge: true });
+        return { success: true, message: "تم حفظ مفتاح الترجمة بنجاح" };
+    }
+    catch (error) {
+        if (error instanceof functions.https.HttpsError)
+            throw error;
+        wrapError(error);
+    }
+});
+exports.translateGetSettings = functions.https.onCall(async (_data, context) => {
+    var _a, _b;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    const snap = await admin.firestore().doc("settings/ai").get();
+    const key = ((_b = snap.data()) === null || _b === void 0 ? void 0 : _b.anthropicApiKey) || "";
+    // عدد المنتجات التي ما زالت بحاجة لترجمة
+    const pending = await admin
+        .firestore()
+        .collection("products")
+        .where("needsTranslation", "==", true)
+        .count()
+        .get();
+    return {
+        hasApiKey: !!key,
+        apiKeyMasked: maskKey(key),
+        pendingCount: pending.data().count,
+    };
+});
+exports.translateTestConnection = functions.https.onCall(async (data, context) => {
+    var _a;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    return translate.testConnection((data === null || data === void 0 ? void 0 : data.apiKey) || undefined);
 });
 // ==================== استيراد احترافي لمنتجات CJ ====================
 /** يزيل وسوم HTML من وصف CJ */
@@ -1614,7 +1753,7 @@ const TAP_WEBHOOK_URL = "https://us-central1-jabouri-digital-library.cloudfuncti
 function maskKey(key) {
     if (!key)
         return "";
-    const prefixes = ["sk_live_", "sk_test_", "pk_live_", "pk_test_"];
+    const prefixes = ["sk_live_", "sk_test_", "pk_live_", "pk_test_", "sk-ant-"];
     const prefix = prefixes.find((p) => key.startsWith(p)) || "";
     return `${prefix}••••••••${key.slice(-4)}`;
 }
