@@ -15,6 +15,10 @@ const SETTINGS_DOC = "settings/cjDropshipping";
  */
 const DEFAULT_REQUESTS_PER_SECOND = 1;
 
+// هامش أمان: الإرسال على حد المعدّل بالضبط يُرفض أحياناً (فروق التوقيت
+// بين خادمنا وخادم CJ)، فنُبطئ ١٠٪ عن الحد المسموح.
+const RATE_SAFETY_FACTOR = 1.1;
+
 // نجدّد التوكن قبل انتهائه بساعة تفادياً لانتهائه أثناء طلب جارٍ
 const TOKEN_EXPIRY_BUFFER_MS = 60 * 60 * 1000;
 
@@ -62,7 +66,7 @@ let tokenInFlight: Promise<string> | null = null;
 // نُسلسل الطلبات ونضمن فاصلاً زمنياً بينها احتراماً لحد الحساب.
 let lastRequestAt = 0;
 let requestChain: Promise<unknown> = Promise.resolve();
-let minIntervalMs = 1000 / DEFAULT_REQUESTS_PER_SECOND;
+let minIntervalMs = (1000 / DEFAULT_REQUESTS_PER_SECOND) * RATE_SAFETY_FACTOR;
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -86,7 +90,7 @@ async function readSettings(): Promise<CJSettings> {
   const settings = (snap.data() || {}) as CJSettings;
 
   if (settings.requestsPerSecond && settings.requestsPerSecond > 0) {
-    minIntervalMs = 1000 / settings.requestsPerSecond;
+    minIntervalMs = (1000 / settings.requestsPerSecond) * RATE_SAFETY_FACTOR;
   }
 
   return settings;
@@ -256,19 +260,39 @@ async function refreshAccessToken(refreshToken: string): Promise<CJTokens> {
   return data.data;
 }
 
+/**
+ * أكواد أخطاء CJ الرسمية:
+ *   1600001 توكن/مفتاح غير صالح
+ *   1600100 الواجهة معطّلة مؤقتاً
+ *   1600200 تجاوز حد الطلبات   ·   1600201 استنفاد الحصة
+ *   1600300 خطأ في المعاملات (لا فائدة من إعادة المحاولة)
+ * المرجع: developers.cjdropshipping.com/en/api/api2/standard/ps-code.html
+ */
+const CJ_CODE_INVALID_TOKEN = 1600001;
+const CJ_CODE_OFFLINE = 1600100;
+const CJ_CODE_RATE_LIMIT = 1600200;
+const CJ_CODE_QUOTA_EXCEEDED = 1600201;
+
 /** هل الخطأ يستحق إعادة المحاولة؟ (تجاوز حد، أو خطأ خادم مؤقت) */
 function isRetryable(httpStatus: number, code?: number): boolean {
   if (httpStatus === 429 || httpStatus >= 500) return true;
-  // أكواد CJ الشائعة لتجاوز حد الطلبات
-  return code === 1600300 || code === 429;
+  return (
+    code === CJ_CODE_RATE_LIMIT ||
+    code === CJ_CODE_QUOTA_EXCEEDED ||
+    code === CJ_CODE_OFFLINE
+  );
 }
 
 /** هل الخطأ بسبب توكن منتهٍ/غير صالح؟ */
 function isAuthError(httpStatus: number, code?: number, message?: string): boolean {
   if (httpStatus === 401 || httpStatus === 403) return true;
-  if (code === 1600200 || code === 1600100) return true;
+  if (code === CJ_CODE_INVALID_TOKEN) return true;
+  // احتياط نصّي مُقيَّد — لا يلتقط رسائل تجاوز الحد بالخطأ
   const m = (message || "").toLowerCase();
-  return m.includes("token") && (m.includes("expire") || m.includes("invalid"));
+  return (
+    m.includes("access token") &&
+    (m.includes("expire") || m.includes("invalid"))
+  );
 }
 
 /**
@@ -324,6 +348,18 @@ async function cjRequest(
         undefined,
         response.status,
         endpoint,
+      );
+    }
+
+    // نُسجّل رد CJ عند الفشل — بدونه يستحيل تشخيص سبب الرفض
+    if (!data.result) {
+      console.warn(
+        `CJ ${endpoint} rejected:`,
+        JSON.stringify({
+          httpStatus: response.status,
+          code: data.code,
+          message: data.message,
+        }),
       );
     }
 
@@ -476,6 +512,67 @@ export async function calculateFreight(params: {
 
 export async function getTrackingInfo(trackNumber: string): Promise<unknown> {
   return cjRequest("/logistic/getTrackInfo", "GET", undefined, { trackNumber });
+}
+
+export interface CJLogisticOption {
+  logisticName: string;
+  logisticPrice?: number;
+  logisticAging?: string;
+}
+
+/**
+ * اختيار شركة شحن صالحة للطلب.
+ *
+ * لا يمكن تثبيت اسم شركة شحن في الكود: توفّرها يعتمد على المنتج والمستودع
+ * وبلد الوجهة، وإن لم تكن متاحة يرفض CJ تأكيد الطلب بـ«Logistic not found».
+ * لذا نسأل CJ عن المتاح فعلاً ثم نختار المفضّلة إن وُجدت، وإلا الأرخص.
+ */
+export async function resolveLogistic(params: {
+  startCountryCode: string;
+  endCountryCode: string;
+  products: { vid: string; quantity: number }[];
+  preferred?: string;
+  zip?: string;
+}): Promise<{ logisticName: string; options: CJLogisticOption[] }> {
+  const res = (await calculateFreight({
+    startCountryCode: params.startCountryCode,
+    endCountryCode: params.endCountryCode,
+    products: params.products,
+  })) as { result?: boolean; message?: string; data?: CJLogisticOption[] };
+
+  const options = Array.isArray(res?.data) ? res.data : [];
+
+  if (!res?.result || options.length === 0) {
+    throw new CJApiError(
+      `لا توجد شركة شحن متاحة من ${params.startCountryCode} إلى ${
+        params.endCountryCode
+      }: ${res?.message || "قائمة فارغة"}`,
+      undefined,
+      undefined,
+      "/logistic/freightCalculate",
+    );
+  }
+
+  // المفضّلة إن كانت ضمن المتاح
+  if (params.preferred) {
+    const match = options.find(
+      (o) =>
+        o.logisticName &&
+        o.logisticName.toLowerCase() === params.preferred!.toLowerCase(),
+    );
+    if (match) return { logisticName: match.logisticName, options };
+  }
+
+  // وإلا الأرخص
+  const cheapest = options
+    .filter((o) => o.logisticName)
+    .sort(
+      (a, b) =>
+        (a.logisticPrice ?? Number.MAX_VALUE) -
+        (b.logisticPrice ?? Number.MAX_VALUE),
+    )[0];
+
+  return { logisticName: cheapest.logisticName, options };
 }
 
 // ==================== Payment ====================

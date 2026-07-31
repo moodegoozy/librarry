@@ -673,11 +673,24 @@ exports.cjCompleteStuckOrders = functions
             if (order.cjOrderStatus === "CREATED") {
                 const confirmRes = await cj.confirmCJOrder(cjOrderId);
                 if (!(confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.result)) {
+                    const raw = (confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.message) || "سبب غير معروف";
+                    // 1605000 = شركة الشحن المخزّنة في الطلب غير صالحة. لا يمكن
+                    // تعديلها بعد الإنشاء، فالطلب غير قابل للإنقاذ ويحتاج إعادة طلب.
+                    const unrecoverable = (confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.code) === 1605000 ||
+                        /logistic not found/i.test(String(raw));
+                    const message = unrecoverable
+                        ? `${raw} — أُنشئ الطلب بشركة شحن غير متاحة، ولا يمكن تصحيحها بعد الإنشاء. اطلب المنتج من جديد ليُنشأ بشركة شحن صالحة.`
+                        : raw;
+                    await doc.ref.update({
+                        cjForwardError: `فشل تأكيد الطلب: ${message}`,
+                        cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+                        ...(unrecoverable && { cjUnrecoverable: true }),
+                    });
                     results.push({
                         orderId: doc.id,
                         cjOrderId,
                         action: "confirm-failed",
-                        error: (confirmRes === null || confirmRes === void 0 ? void 0 : confirmRes.message) || "سبب غير معروف",
+                        error: message,
                     });
                     continue;
                 }
@@ -859,6 +872,30 @@ exports.onOrderCreated = functions.firestore
     // إنشاء الطلب في CJ
     try {
         const address = order.address || {};
+        const warehouse = settings.defaultWarehouse || "CN";
+        // شركة الشحن لا يمكن تثبيتها: توفّرها يعتمد على المنتج والوجهة.
+        // نسأل CJ عن المتاح فعلاً، وإلا رفض تأكيد الطلب بـ«Logistic not found».
+        let logisticName;
+        try {
+            const resolved = await cj.resolveLogistic({
+                startCountryCode: warehouse,
+                endCountryCode: "SA",
+                products: cjItems,
+                preferred: settings.defaultLogistic,
+            });
+            logisticName = resolved.logisticName;
+            console.log(`CJ logistic for ${orderId}: ${logisticName} (من ${resolved.options.length} خيار)`);
+        }
+        catch (error) {
+            const msg = error instanceof Error ? error.message : "خطأ";
+            console.error(`CJ logistic resolution failed for ${orderId}: ${msg}`);
+            await snap.ref.update({
+                cjForwardError: `تعذّر تحديد شركة شحن متاحة: ${msg}`,
+                cjForwardErrorAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            return;
+        }
         const cjOrderData = {
             orderNumber: `JAB-${orderId}`,
             shippingZip: "00000",
@@ -870,8 +907,8 @@ exports.onOrderCreated = functions.firestore
             shippingCustomerName: address.fullName || order.customer || "",
             shippingPhone: address.phone || order.phone || "",
             remark: order.notes || "",
-            fromCountryCode: settings.defaultWarehouse || "CN",
-            logisticName: settings.defaultLogistic || "CJPacket",
+            fromCountryCode: warehouse,
+            logisticName,
             products: cjItems,
         };
         const result = await cj.createCJOrder(cjOrderData);
