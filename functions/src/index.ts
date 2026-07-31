@@ -847,6 +847,78 @@ export const cjDiagnoseProduct = functions
   });
 
 /**
+ * فحص إمكانية الشحن للسعودية لقائمة منتجات من نتائج البحث.
+ *
+ * يُخزَّن الناتج في cjShippingCache لأن CJ يحدّ الطلبات بواحد في الثانية،
+ * فالفحص المتكرر لنفس المنتج مكلف. البحث اللاحق يقرأ من الذاكرة فوراً.
+ */
+export const cjCheckShipping = functions
+  .runWith({ timeoutSeconds: 300, memory: "512MB" })
+  .https.onCall(async (data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    const pids: string[] = Array.isArray(data?.pids)
+      ? data.pids.filter((p: unknown): p is string => typeof p === "string")
+      : [];
+
+    if (pids.length === 0) return { results: {} };
+
+    const db = admin.firestore();
+    const results: Record<string, { shippable: boolean; cached: boolean }> = {};
+
+    // ١) قراءة المخزّن أولاً
+    const cacheSnaps = await db.getAll(
+      ...pids.map((pid) => db.doc(`cjShippingCache/${pid}`)),
+    );
+
+    const uncached: string[] = [];
+    cacheSnaps.forEach((snap, i) => {
+      const pid = pids[i];
+      if (snap.exists) {
+        results[pid] = { shippable: !!snap.data()?.shippable, cached: true };
+      } else {
+        uncached.push(pid);
+      }
+    });
+
+    // ٢) فحص غير المخزّن — محدود بعدد معقول احتراماً لحد الطلبات
+    const toCheck = uncached.slice(0, Number(data?.maxChecks) || 12);
+
+    for (const pid of toCheck) {
+      try {
+        // نحتاج vid للفحص، ونأخذه من تفاصيل المنتج
+        const detail = (await cj.getProductDetail(pid)) as {
+          result?: boolean;
+          data?: { variants?: { vid?: string }[] };
+        };
+
+        const vid = detail?.data?.variants?.[0]?.vid;
+        if (!vid) {
+          results[pid] = { shippable: false, cached: false };
+          continue;
+        }
+
+        const shipping = await cj.canShipTo(vid, "SA");
+        results[pid] = { shippable: shipping.shippable, cached: false };
+
+        await db.doc(`cjShippingCache/${pid}`).set({
+          shippable: shipping.shippable,
+          warehouse: shipping.warehouse || null,
+          checkedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      } catch (error) {
+        console.warn(`Shipping check failed for ${pid}:`, error);
+        // غير محسوم — لا نُخفيه حتى لا نُخفي منتجاً صالحاً بالخطأ
+      }
+    }
+
+    return {
+      results,
+      pending: uncached.length - toCheck.length,
+    };
+  });
+
+/**
  * فحص منتجات CJ الموجودة وإخفاء ما لا يُشحن للسعودية.
  *
  * المنتجات التي لا يوفّر CJ شحناً لها تفشل حتماً عند الطلب، فنُعلّمها

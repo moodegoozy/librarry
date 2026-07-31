@@ -33,8 +33,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjHideUnshippableProducts = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
-exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = void 0;
+exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjHideUnshippableProducts = exports.cjCheckShipping = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
+exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = void 0;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const cj = __importStar(require("./cjClient"));
@@ -732,6 +732,66 @@ exports.cjDiagnoseProduct = functions
         ? "يوجد شحن متاح — الطلب يجب أن ينجح الآن."
         : "CJ لا يوفّر شحناً لهذا المنتج إلى السعودية من أي مستودع. اختر منتجاً آخر أو راجع CJ.";
     return report;
+});
+/**
+ * فحص إمكانية الشحن للسعودية لقائمة منتجات من نتائج البحث.
+ *
+ * يُخزَّن الناتج في cjShippingCache لأن CJ يحدّ الطلبات بواحد في الثانية،
+ * فالفحص المتكرر لنفس المنتج مكلف. البحث اللاحق يقرأ من الذاكرة فوراً.
+ */
+exports.cjCheckShipping = functions
+    .runWith({ timeoutSeconds: 300, memory: "512MB" })
+    .https.onCall(async (data, context) => {
+    var _a, _b, _c, _d;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    const pids = Array.isArray(data === null || data === void 0 ? void 0 : data.pids)
+        ? data.pids.filter((p) => typeof p === "string")
+        : [];
+    if (pids.length === 0)
+        return { results: {} };
+    const db = admin.firestore();
+    const results = {};
+    // ١) قراءة المخزّن أولاً
+    const cacheSnaps = await db.getAll(...pids.map((pid) => db.doc(`cjShippingCache/${pid}`)));
+    const uncached = [];
+    cacheSnaps.forEach((snap, i) => {
+        var _a;
+        const pid = pids[i];
+        if (snap.exists) {
+            results[pid] = { shippable: !!((_a = snap.data()) === null || _a === void 0 ? void 0 : _a.shippable), cached: true };
+        }
+        else {
+            uncached.push(pid);
+        }
+    });
+    // ٢) فحص غير المخزّن — محدود بعدد معقول احتراماً لحد الطلبات
+    const toCheck = uncached.slice(0, Number(data === null || data === void 0 ? void 0 : data.maxChecks) || 12);
+    for (const pid of toCheck) {
+        try {
+            // نحتاج vid للفحص، ونأخذه من تفاصيل المنتج
+            const detail = (await cj.getProductDetail(pid));
+            const vid = (_d = (_c = (_b = detail === null || detail === void 0 ? void 0 : detail.data) === null || _b === void 0 ? void 0 : _b.variants) === null || _c === void 0 ? void 0 : _c[0]) === null || _d === void 0 ? void 0 : _d.vid;
+            if (!vid) {
+                results[pid] = { shippable: false, cached: false };
+                continue;
+            }
+            const shipping = await cj.canShipTo(vid, "SA");
+            results[pid] = { shippable: shipping.shippable, cached: false };
+            await db.doc(`cjShippingCache/${pid}`).set({
+                shippable: shipping.shippable,
+                warehouse: shipping.warehouse || null,
+                checkedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+        }
+        catch (error) {
+            console.warn(`Shipping check failed for ${pid}:`, error);
+            // غير محسوم — لا نُخفيه حتى لا نُخفي منتجاً صالحاً بالخطأ
+        }
+    }
+    return {
+        results,
+        pending: uncached.length - toCheck.length,
+    };
 });
 /**
  * فحص منتجات CJ الموجودة وإخفاء ما لا يُشحن للسعودية.

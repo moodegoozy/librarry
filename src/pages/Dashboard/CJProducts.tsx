@@ -10,6 +10,7 @@ import {
   ChevronRight,
   PackageSearch,
   Check,
+  Truck,
 } from "lucide-react";
 import {
   searchCJProducts,
@@ -17,6 +18,7 @@ import {
   calculateSellingPrice,
   calculateProfit,
   importCJProducts,
+  checkCJShipping,
   type CJProductResult,
   type CJProductDetail,
 } from "../../services/cjDropshipping";
@@ -83,6 +85,10 @@ const resolveCJImage = (url: unknown): string => {
 
 const CJProducts: React.FC = () => {
   const [products, setProducts] = useState<CJProductResult[]>([]);
+  // خريطة الشحن للسعودية: pid → صالح؟ (غير الموجود = لم يُفحص بعد)
+  const [shippingMap, setShippingMap] = useState<Record<string, boolean>>({});
+  const [checkingShipping, setCheckingShipping] = useState(false);
+  const [shippingPending, setShippingPending] = useState(0);
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [pageNum, setPageNum] = useState(1);
@@ -174,6 +180,30 @@ const CJProducts: React.FC = () => {
   };
 
   // بحث المنتجات
+  /**
+   * فحص أي منتجات تُشحن للسعودية وإخفاء ما لا يُشحن.
+   * غير المحسوم يبقى ظاهراً بلا علامة — لا نُخفي منتجاً بالخطأ.
+   */
+  const verifyShipping = async (pids: string[]) => {
+    if (pids.length === 0) return;
+    setCheckingShipping(true);
+    try {
+      const res = await checkCJShipping(pids, 12);
+      setShippingMap((prev) => {
+        const next = { ...prev };
+        Object.entries(res.results).forEach(([pid, v]) => {
+          next[pid] = v.shippable;
+        });
+        return next;
+      });
+      setShippingPending(res.pending);
+    } catch (error) {
+      console.error("Shipping verification failed:", error);
+    } finally {
+      setCheckingShipping(false);
+    }
+  };
+
   const handleSearch = async (page?: number) => {
     if (!keyword.trim()) return;
     setLoading(true);
@@ -194,6 +224,10 @@ const CJProducts: React.FC = () => {
         setProducts(normalized);
         setTotalProducts(result.data.total || 0);
         if (page) setPageNum(page);
+
+        // نفحص الشحن للسعودية بعد العرض — الفحص يستغرق وقتاً (حد CJ
+        // طلب/ثانية) فلا نُعطّل النتائج بانتظاره، ونُخفي غير الصالح تباعاً.
+        void verifyShipping(normalized.map((p) => p.pid));
       } else {
         showToast(result.message || "فشل البحث", "error");
       }
@@ -430,14 +464,25 @@ const CJProducts: React.FC = () => {
             </button>
 
             <span className="cj-bulk-hint">
-              الاستيراد الاحترافي يجلب كل المتغيّرات والصور والمخزون الحقيقي
-              ويتخطّى المستورد مسبقاً
+              {checkingShipping ? (
+                <>
+                  <Loader size={13} className="spinner" /> جاري فحص الشحن
+                  للسعودية — يُخفى غير المتاح تلقائياً...
+                </>
+              ) : shippingPending > 0 ? (
+                `تبقّى ${shippingPending} منتج بلا فحص شحن (حد CJ طلب/ثانية) — المفحوص يحمل علامة الشحن`
+              ) : (
+                "المنتجات التي لا تُشحن للسعودية مخفية تلقائياً"
+              )}
             </span>
           </div>
 
           {/* شبكة المنتجات */}
           <div className="cj-products-grid">
-            {products.map((product) => {
+            {products
+              // نُخفي ما ثبت أنه لا يُشحن للسعودية. غير المفحوص يبقى ظاهراً.
+              .filter((product) => shippingMap[product.pid] !== false)
+              .map((product) => {
               const rate = cjSettings?.usdToSar || 3.75;
               const markup = cjSettings?.defaultMarkup || 30;
               const sellPrice = calculateSellingPrice(
@@ -466,6 +511,11 @@ const CJProducts: React.FC = () => {
                       backgroundImage: `url(${resolveCJImage(product.productImage)})`,
                     }}
                   />
+                  {shippingMap[product.pid] === true && (
+                    <span className="ships-badge" title="يُشحن إلى السعودية">
+                      <Truck size={12} /> يُشحن للسعودية
+                    </span>
+                  )}
                   <div className="product-info">
                     <div className="product-name">{product.productNameEn}</div>
                     <div className="product-sku">SKU: {product.productSku}</div>

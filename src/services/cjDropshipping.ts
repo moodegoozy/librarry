@@ -327,3 +327,25 @@ export async function hideUnshippableCJProducts(params?: {
   const result = await fn(params || {});
   return result.data;
 }
+
+/** نتيجة فحص الشحن لمجموعة منتجات من نتائج البحث */
+export interface CJShippingCheck {
+  results: Record<string, { shippable: boolean; cached: boolean }>;
+  pending: number;
+}
+
+/**
+ * فحص أي منتجات من نتائج البحث تُشحن للسعودية.
+ * غير المحسوم لا يظهر في النتيجة — نُبقيه ظاهراً بدل إخفائه بالخطأ.
+ */
+export async function checkCJShipping(
+  pids: string[],
+  maxChecks = 12,
+): Promise<CJShippingCheck> {
+  const fn = httpsCallable<
+    { pids: string[]; maxChecks: number },
+    CJShippingCheck
+  >(functions, "cjCheckShipping");
+  const result = await fn({ pids, maxChecks });
+  return result.data;
+}

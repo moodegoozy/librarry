@@ -376,8 +376,9 @@ async function queryCJOrder(orderId) {
 async function calculateFreight(params) {
     return cjRequest("/logistic/freightCalculate", "POST", params);
 }
+// المسار الرسمي هو /logistic/trackInfo — كان مكتوباً getTrackInfo فيفشل دائماً
 async function getTrackingInfo(trackNumber) {
-    return cjRequest("/logistic/getTrackInfo", "GET", undefined, { trackNumber });
+    return cjRequest("/logistic/trackInfo", "GET", undefined, { trackNumber });
 }
 /**
  * هل يمكن شحن هذا المتغيّر إلى الوجهة؟

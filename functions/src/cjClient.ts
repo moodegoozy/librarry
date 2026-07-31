@@ -510,8 +510,9 @@ export async function calculateFreight(params: {
   return cjRequest("/logistic/freightCalculate", "POST", params);
 }
 
+// المسار الرسمي هو /logistic/trackInfo — كان مكتوباً getTrackInfo فيفشل دائماً
 export async function getTrackingInfo(trackNumber: string): Promise<unknown> {
-  return cjRequest("/logistic/getTrackInfo", "GET", undefined, { trackNumber });
+  return cjRequest("/logistic/trackInfo", "GET", undefined, { trackNumber });
 }
 
 export interface CJLogisticOption {
