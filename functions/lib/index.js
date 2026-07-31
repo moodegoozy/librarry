@@ -182,6 +182,42 @@ exports.cjGetProductInventory = functions.https.onCall(async (data, context) => 
         wrapError(error);
     }
 });
+/**
+ * تحويل رقم الجوال السعودي إلى الصيغة التي يطلبها CJ.
+ *
+ * رسالة CJ الحرفية عند الرفض:
+ *   «Please enter your phone number, in format of
+ *    "(966/00966/+966) + 9 digital number"»
+ * أي مفتاح الدولة ثم ٩ أرقام تبدأ بـ 5 — مثل 966501234567.
+ * العميل يُدخل عادةً 05xxxxxxxx، وإرساله كما هو يُفشل الطلب.
+ */
+function formatPhoneForCJ(raw) {
+    let digits = String(raw || "").replace(/\D/g, "");
+    if (!digits)
+        return "";
+    // 00966… → 966…
+    if (digits.startsWith("00966"))
+        digits = digits.slice(2);
+    // 966 + ٩ أرقام: جاهز
+    if (digits.startsWith("966") && digits.length === 12)
+        return digits;
+    // 966 مع أصفار زائدة (96605xxxxxxxx)
+    if (digits.startsWith("9660")) {
+        const rest = digits.slice(4);
+        if (rest.length === 9)
+            return `966${rest}`;
+    }
+    // 05xxxxxxxx (١٠ أرقام محلية)
+    if (digits.startsWith("0") && digits.length === 10) {
+        return `966${digits.slice(1)}`;
+    }
+    // 5xxxxxxxx (٩ أرقام بلا صفر)
+    if (digits.length === 9 && digits.startsWith("5")) {
+        return `966${digits}`;
+    }
+    // صيغة غير متوقعة — نُعيد الأرقام كما هي ويُبلّغ CJ بالخطأ بوضوح
+    return digits;
+}
 // ==================== الترجمة الذكية لأسماء المنتجات ====================
 /**
  * ترجمة أسماء المنتجات المستوردة إلى العربية.
@@ -1164,7 +1200,8 @@ exports.onOrderCreated = functions.firestore
             shippingCity: address.city || "",
             shippingAddress: `${address.district || ""} ${address.street || ""} ${address.building || ""}`.trim(),
             shippingCustomerName: address.fullName || order.customer || "",
-            shippingPhone: address.phone || order.phone || "",
+            // CJ يرفض الطلب إن لم يكن الجوال بصيغة 966 + ٩ أرقام
+            shippingPhone: formatPhoneForCJ(address.phone || order.phone || ""),
             remark: order.notes || "",
             fromCountryCode: warehouse,
             logisticName,
