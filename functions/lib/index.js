@@ -930,8 +930,10 @@ exports.onOrderCreated = functions.firestore
             return;
         }
         // ===== الدفع من الرصيد =====
-        // يخصم من رصيدك في CJ فعلياً، لذا لا يعمل إلا بتفعيل صريح من الإعدادات.
-        if (!settings.autoPayOrders) {
+        // يخصم من رصيد CJ فعلياً. مفعّل افتراضياً بطلب صريح من صاحب المتجر
+        // (بدون الدفع يبقى الطلب معلّقاً ولا يشحنه CJ). لإيقافه: أطفئ
+        // «الدفع التلقائي» من إعدادات CJ، فتُحفظ القيمة false ويُحترم هنا.
+        if (settings.autoPayOrders === false) {
             console.log(`CJ order ${cjOrderId} awaiting payment (autoPayOrders disabled)`);
             await snap.ref.update({
                 cjPaymentPending: true,

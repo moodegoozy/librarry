@@ -135,6 +135,7 @@ export interface CJSettings {
   defaultMarkup: number; // نسبة الربح الافتراضية %
   usdToSar: number; // سعر تحويل الدولار إلى ريال
   autoForwardOrders: boolean; // إرسال الطلبات تلقائياً إلى CJ
+  autoPayOrders?: boolean; // دفع الطلبات تلقائياً من رصيد CJ (يخصم فعلياً)
   defaultWarehouse: string; // المستودع الافتراضي (CN, US, TH, etc.)
   defaultLogistic: string; // شركة الشحن الافتراضية
 }

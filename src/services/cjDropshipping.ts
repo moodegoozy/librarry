@@ -272,3 +272,33 @@ export async function importCJProducts(params: {
   const result = await fn(params);
   return result.data;
 }
+
+// ==================== الطلبات العالقة ====================
+
+export interface CJStuckOrdersResult {
+  total: number;
+  confirmed: number;
+  paid: number;
+  failed: number;
+  results: {
+    orderId: string;
+    cjOrderId: string;
+    action: string;
+    error?: string;
+  }[];
+}
+
+/**
+ * إكمال الطلبات العالقة في CJ (أُنشئت لكن لم تُؤكَّد/تُدفع).
+ * pay=false يؤكّد فقط ولا يخصم شيئاً؛ pay=true يدفع من رصيد CJ.
+ */
+export async function completeStuckCJOrders(
+  pay = false,
+): Promise<CJStuckOrdersResult> {
+  const fn = httpsCallable<{ pay: boolean }, CJStuckOrdersResult>(
+    functions,
+    "cjCompleteStuckOrders",
+  );
+  const result = await fn({ pay });
+  return result.data;
+}

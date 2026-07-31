@@ -10,11 +10,15 @@ import {
   XCircle,
   Zap,
   Wifi,
+  Wallet,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 import {
   testCJConnection,
   saveCJSettings,
   loadCJSettings,
+  completeStuckCJOrders,
 } from "../../services/cjDropshipping";
 import type { CJSettings as CJSettingsType } from "../../types";
 import "./CJSettings.css";
@@ -33,6 +37,8 @@ const CJSettings: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [completingStuck, setCompletingStuck] = useState(false);
+  const [stuckResult, setStuckResult] = useState("");
   const [connectionStatus, setConnectionStatus] = useState<
     "connected" | "disconnected" | "rate-limited" | "testing" | null
   >(null);
@@ -85,6 +91,43 @@ const CJSettings: React.FC = () => {
       showToast(msg, "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  // إكمال الطلبات العالقة (تأكيد، واختيارياً دفع)
+  const handleCompleteStuck = async (pay: boolean) => {
+    // الدفع يخصم من الرصيد فعلياً — نطلب تأكيداً صريحاً
+    if (pay) {
+      const ok = window.confirm(
+        "سيتم دفع الطلبات العالقة من رصيدك في CJ فعلياً.\n\nهل تريد المتابعة؟"
+      );
+      if (!ok) return;
+    }
+
+    setCompletingStuck(true);
+    setStuckResult("");
+
+    try {
+      const res = await completeStuckCJOrders(pay);
+
+      if (res.total === 0) {
+        setStuckResult("لا توجد طلبات عالقة ✓");
+        showToast("لا توجد طلبات عالقة");
+      } else {
+        const parts: string[] = [];
+        if (res.confirmed) parts.push(`تم تأكيد ${res.confirmed}`);
+        if (res.paid) parts.push(`تم دفع ${res.paid}`);
+        if (res.failed) parts.push(`فشل ${res.failed}`);
+        const summary = parts.join(" • ") || "لم يتغيّر شيء";
+        setStuckResult(`من أصل ${res.total} طلب: ${summary}`);
+        showToast(summary, res.failed ? "error" : "success");
+      }
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "خطأ غير معروف";
+      setStuckResult(`فشل: ${msg}`);
+      showToast(msg, "error");
+    } finally {
+      setCompletingStuck(false);
     }
   };
 
@@ -402,6 +445,89 @@ const CJSettings: React.FC = () => {
               <span className="toggle-slider"></span>
             </label>
           </div>
+
+          {/* الدفع التلقائي — يخصم من رصيد CJ فعلياً */}
+          <div className="toggle-row">
+            <div className="toggle-info">
+              <div className="toggle-label">
+                <Wallet
+                  size={14}
+                  style={{ display: "inline", marginLeft: "4px" }}
+                />
+                الدفع التلقائي من رصيد CJ
+              </div>
+              <div className="toggle-desc">
+                الطلب في CJ يحتاج ثلاث خطوات: إنشاء ← تأكيد ← دفع. بدون الدفع
+                يبقى الطلب معلّقاً ولا يشحنه CJ. تفعيل هذا الخيار يدفع الطلب
+                تلقائياً من رصيدك فور وصوله.
+              </div>
+            </div>
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={settings.autoPayOrders !== false}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    autoPayOrders: e.target.checked,
+                  })
+                }
+              />
+              <span className="toggle-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        {/* الطلبات العالقة */}
+        <div className="settings-card">
+          <div className="card-title">
+            <AlertTriangle size={20} />
+            الطلبات العالقة في CJ
+          </div>
+          <p className="card-desc">
+            طلبات أُنشئت في CJ لكنها لم تُؤكَّد أو لم تُدفع، فلا ينفّذها CJ.
+            هذا الزر يكملها. «تأكيد فقط» آمن ولا يخصم شيئاً؛ «تأكيد + دفع»
+            يخصم من رصيدك في CJ.
+          </p>
+
+          <div className="settings-actions" style={{ gap: "10px" }}>
+            <button
+              className="btn-test"
+              onClick={() => handleCompleteStuck(false)}
+              disabled={completingStuck}
+            >
+              {completingStuck ? (
+                <>
+                  <Loader size={16} className="spinner" />
+                  جاري المعالجة...
+                </>
+              ) : (
+                <>
+                  <RefreshCw size={16} />
+                  تأكيد الطلبات العالقة
+                </>
+              )}
+            </button>
+            <button
+              className="btn-save"
+              onClick={() => handleCompleteStuck(true)}
+              disabled={completingStuck}
+            >
+              {completingStuck ? (
+                <>
+                  <Loader size={16} className="spinner" />
+                  جاري المعالجة...
+                </>
+              ) : (
+                <>
+                  <Wallet size={16} />
+                  تأكيد + دفع
+                </>
+              )}
+            </button>
+          </div>
+
+          {stuckResult && <p className="form-hint">{stuckResult}</p>}
         </div>
 
         {/* زر الحفظ */}
