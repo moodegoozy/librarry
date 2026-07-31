@@ -521,6 +521,65 @@ export interface CJLogisticOption {
 }
 
 /**
+ * هل يمكن شحن هذا المتغيّر إلى الوجهة؟
+ *
+ * نتحقق من مستودعات فيها مخزون فعلي ثم من مستودعين شائعين. منتج بلا أي
+ * خيار شحن يفشل حتماً عند الطلب، فالأفضل ألا يدخل المتجر أصلاً.
+ */
+export async function canShipTo(
+  vid: string,
+  endCountryCode: string,
+): Promise<{ shippable: boolean; warehouse?: string; cheapest?: number }> {
+  const candidates: string[] = [];
+  const add = (code?: string) => {
+    const c = (code || "").trim().toUpperCase();
+    if (c && !candidates.includes(c)) candidates.push(c);
+  };
+
+  try {
+    const inv = (await getProductInventory(vid)) as {
+      result?: boolean;
+      data?: { countryCode?: string; totalInventoryNum?: number }[];
+    };
+    if (inv?.result && Array.isArray(inv.data)) {
+      inv.data
+        .filter((w) => (w.totalInventoryNum ?? 0) > 0)
+        .forEach((w) => add(w.countryCode));
+    }
+  } catch {
+    // نكمل بالمستودعات الشائعة
+  }
+
+  ["CN", "US"].forEach(add);
+
+  for (const warehouse of candidates) {
+    try {
+      const res = (await calculateFreight({
+        startCountryCode: warehouse,
+        endCountryCode,
+        products: [{ vid, quantity: 1 }],
+      })) as { result?: boolean; data?: CJLogisticOption[] };
+
+      const options = Array.isArray(res?.data) ? res.data : [];
+      if (res?.result && options.length > 0) {
+        const cheapest = Math.min(
+          ...options.map((o) => o.logisticPrice ?? Number.MAX_VALUE),
+        );
+        return {
+          shippable: true,
+          warehouse,
+          cheapest: Number.isFinite(cheapest) ? cheapest : undefined,
+        };
+      }
+    } catch {
+      // نجرّب المستودع التالي
+    }
+  }
+
+  return { shippable: false };
+}
+
+/**
  * اختيار شركة شحن صالحة للطلب.
  *
  * لا يمكن تثبيت اسم شركة شحن في الكود: توفّرها يعتمد على المنتج والمستودع

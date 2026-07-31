@@ -77,12 +77,16 @@ export const subscribeToProducts = (
   return onSnapshot(
     query(productsCollection, orderBy("createdAt", "desc")),
     (snapshot) => {
-      const products = snapshot.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-        createdAt: doc.data().createdAt?.toDate() || new Date(),
-        updatedAt: doc.data().updatedAt?.toDate() || new Date(),
-      })) as Product[];
+      const products = snapshot.docs
+        .map((doc) => ({
+          id: doc.id,
+          ...doc.data(),
+          createdAt: doc.data().createdAt?.toDate() || new Date(),
+          updatedAt: doc.data().updatedAt?.toDate() || new Date(),
+        }))
+        // نستبعد ما لا يُشحن للسعودية: طلبه يفشل حتماً لدى المورّد.
+        // غير المفحوص (shipsToSA غير معرّف) يبقى ظاهراً.
+        .filter((p) => (p as Product).shipsToSA !== false) as Product[];
       callback(products);
     },
   );

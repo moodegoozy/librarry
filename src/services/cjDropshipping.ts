@@ -302,3 +302,28 @@ export async function completeStuckCJOrders(
   const result = await fn({ pay });
   return result.data;
 }
+
+// ==================== فحص الشحن للسعودية ====================
+
+export interface CJShippingScanResult {
+  checked: number;
+  hidden: number;
+  kept: number;
+  skipped: number;
+  hiddenNames: string[];
+}
+
+/**
+ * فحص منتجات CJ وإخفاء ما لا يُشحن للسعودية عن المتجر.
+ */
+export async function hideUnshippableCJProducts(params?: {
+  limit?: number;
+  recheckAll?: boolean;
+}): Promise<CJShippingScanResult> {
+  const fn = httpsCallable<typeof params, CJShippingScanResult>(
+    functions,
+    "cjHideUnshippableProducts",
+  );
+  const result = await fn(params || {});
+  return result.data;
+}

@@ -49,6 +49,7 @@ exports.listCJOrders = listCJOrders;
 exports.queryCJOrder = queryCJOrder;
 exports.calculateFreight = calculateFreight;
 exports.getTrackingInfo = getTrackingInfo;
+exports.canShipTo = canShipTo;
 exports.resolveLogistic = resolveLogistic;
 exports.getCJBalance = getCJBalance;
 exports.testConnection = testConnection;
@@ -377,6 +378,54 @@ async function calculateFreight(params) {
 }
 async function getTrackingInfo(trackNumber) {
     return cjRequest("/logistic/getTrackInfo", "GET", undefined, { trackNumber });
+}
+/**
+ * هل يمكن شحن هذا المتغيّر إلى الوجهة؟
+ *
+ * نتحقق من مستودعات فيها مخزون فعلي ثم من مستودعين شائعين. منتج بلا أي
+ * خيار شحن يفشل حتماً عند الطلب، فالأفضل ألا يدخل المتجر أصلاً.
+ */
+async function canShipTo(vid, endCountryCode) {
+    const candidates = [];
+    const add = (code) => {
+        const c = (code || "").trim().toUpperCase();
+        if (c && !candidates.includes(c))
+            candidates.push(c);
+    };
+    try {
+        const inv = (await getProductInventory(vid));
+        if ((inv === null || inv === void 0 ? void 0 : inv.result) && Array.isArray(inv.data)) {
+            inv.data
+                .filter((w) => { var _a; return ((_a = w.totalInventoryNum) !== null && _a !== void 0 ? _a : 0) > 0; })
+                .forEach((w) => add(w.countryCode));
+        }
+    }
+    catch (_a) {
+        // نكمل بالمستودعات الشائعة
+    }
+    ["CN", "US"].forEach(add);
+    for (const warehouse of candidates) {
+        try {
+            const res = (await calculateFreight({
+                startCountryCode: warehouse,
+                endCountryCode,
+                products: [{ vid, quantity: 1 }],
+            }));
+            const options = Array.isArray(res === null || res === void 0 ? void 0 : res.data) ? res.data : [];
+            if ((res === null || res === void 0 ? void 0 : res.result) && options.length > 0) {
+                const cheapest = Math.min(...options.map((o) => { var _a; return (_a = o.logisticPrice) !== null && _a !== void 0 ? _a : Number.MAX_VALUE; }));
+                return {
+                    shippable: true,
+                    warehouse,
+                    cheapest: Number.isFinite(cheapest) ? cheapest : undefined,
+                };
+            }
+        }
+        catch (_b) {
+            // نجرّب المستودع التالي
+        }
+    }
+    return { shippable: false };
 }
 /**
  * اختيار شركة شحن صالحة للطلب.

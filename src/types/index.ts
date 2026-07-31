@@ -64,6 +64,8 @@ export interface Product {
   cjCategoryId?: string; // تصنيف CJ
   cjSourcePrice?: number; // سعر CJ بالدولار
   cjImageUrl?: string; // رابط صورة CJ الأصلية
+  shipsToSA?: boolean; // هل يوفّر CJ شحناً للسعودية (false = مخفي عن المتجر)
+  shipsToSAReason?: string; // سبب الإخفاء
   
   // حقول أمازون
   asin?: string;

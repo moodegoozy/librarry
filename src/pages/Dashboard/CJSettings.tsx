@@ -13,12 +13,14 @@ import {
   Wallet,
   AlertTriangle,
   RefreshCw,
+  PackageX,
 } from "lucide-react";
 import {
   testCJConnection,
   saveCJSettings,
   loadCJSettings,
   completeStuckCJOrders,
+  hideUnshippableCJProducts,
 } from "../../services/cjDropshipping";
 import type { CJSettings as CJSettingsType } from "../../types";
 import "./CJSettings.css";
@@ -38,6 +40,8 @@ const CJSettings: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [completingStuck, setCompletingStuck] = useState(false);
+  const [scanningShipping, setScanningShipping] = useState(false);
+  const [shippingScanResult, setShippingScanResult] = useState("");
   const [stuckResult, setStuckResult] = useState("");
   const [connectionStatus, setConnectionStatus] = useState<
     "connected" | "disconnected" | "rate-limited" | "testing" | null
@@ -91,6 +95,39 @@ const CJSettings: React.FC = () => {
       showToast(msg, "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  // فحص الشحن وإخفاء ما لا يصل السعودية
+  const handleScanShipping = async () => {
+    setScanningShipping(true);
+    setShippingScanResult("");
+
+    try {
+      const res = await hideUnshippableCJProducts({ limit: 60 });
+
+      const parts = [`فُحص ${res.checked} منتج`];
+      if (res.hidden) parts.push(`أُخفي ${res.hidden}`);
+      if (res.kept) parts.push(`صالح ${res.kept}`);
+      if (res.skipped) parts.push(`تُخطّي ${res.skipped}`);
+
+      let summary = parts.join(" • ");
+      if (res.hiddenNames.length > 0) {
+        summary += `\nالمخفي: ${res.hiddenNames.join("، ")}`;
+      }
+
+      setShippingScanResult(summary);
+      showToast(
+        res.hidden > 0
+          ? `أُخفي ${res.hidden} منتج لا يُشحن للسعودية`
+          : "كل المنتجات المفحوصة تُشحن للسعودية ✓"
+      );
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "خطأ غير معروف";
+      setShippingScanResult(`فشل الفحص: ${msg}`);
+      showToast(msg, "error");
+    } finally {
+      setScanningShipping(false);
     }
   };
 
@@ -529,6 +566,43 @@ const CJSettings: React.FC = () => {
           </div>
 
           {stuckResult && <p className="form-hint">{stuckResult}</p>}
+        </div>
+
+        {/* المنتجات التي لا تُشحن للسعودية */}
+        <div className="settings-card">
+          <div className="card-title">
+            <PackageX size={20} />
+            منتجات لا تُشحن للسعودية
+          </div>
+          <p className="card-desc">
+            بعض منتجات CJ لا يوفّر لها شحناً إلى السعودية، وطلبها يفشل حتماً.
+            هذا الفحص يكتشفها ويخفيها عن المتجر فلا يراها العملاء. المنتجات
+            الجديدة تُفحص تلقائياً عند الاستيراد.
+          </p>
+
+          <div className="settings-actions">
+            <button
+              className="btn-save"
+              onClick={handleScanShipping}
+              disabled={scanningShipping}
+            >
+              {scanningShipping ? (
+                <>
+                  <Loader size={16} className="spinner" />
+                  جاري الفحص... (قد يستغرق دقائق)
+                </>
+              ) : (
+                <>
+                  <PackageX size={16} />
+                  افحص وأخفِ غير القابل للشحن
+                </>
+              )}
+            </button>
+          </div>
+
+          {shippingScanResult && (
+            <p className="form-hint">{shippingScanResult}</p>
+          )}
         </div>
 
         {/* زر الحفظ */}

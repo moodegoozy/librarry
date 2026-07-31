@@ -444,6 +444,8 @@ export const cjImportProducts = functions
     const markup = Number(data?.markup) || settings.defaultMarkup || 30;
     const categoryOverride: string = data?.category || "";
     const withInventory = data?.withInventory !== false;
+    // فحص الشحن للسعودية قبل الاستيراد (يمكن تعطيله للاستيراد السريع)
+    const checkShipping = data?.checkShipping !== false;
     // نحدّ استعلامات المخزون لكل منتج — كل استعلام طلب مستقل (١ طلب/ثانية)
     const maxInventoryLookups = Number(data?.maxInventoryLookups) || 12;
 
@@ -580,6 +582,22 @@ export const cjImportProducts = functions
             supplierVariantId: v.vid,
             cjSourcePrice: variantUsd,
           });
+        }
+
+        // لا نستورد منتجاً لا يُشحن للسعودية — سيفشل حتماً عند الطلب
+        // ويسبب مشاكل للعميل. نتحقق قبل إدخاله المتجر.
+        const firstVid = rawVariants[0]?.vid;
+        if (checkShipping && firstVid) {
+          const shipping = await cj.canShipTo(firstVid, "SA");
+          if (!shipping.shippable) {
+            results.push({
+              pid,
+              status: "skipped",
+              name: nameEn,
+              message: "لا يُشحن إلى السعودية — لم يُستورد",
+            });
+            continue;
+          }
         }
 
         const hasVariants = variants.length > 1;
@@ -826,6 +844,84 @@ export const cjDiagnoseProduct = functions
       : "CJ لا يوفّر شحناً لهذا المنتج إلى السعودية من أي مستودع. اختر منتجاً آخر أو راجع CJ.";
 
     return report;
+  });
+
+/**
+ * فحص منتجات CJ الموجودة وإخفاء ما لا يُشحن للسعودية.
+ *
+ * المنتجات التي لا يوفّر CJ شحناً لها تفشل حتماً عند الطلب، فنُعلّمها
+ * shipsToSA=false ويستبعدها المتجر من العرض. الفحص بطيء عمداً لأن CJ
+ * يحدّ الطلبات بواحد في الثانية.
+ */
+export const cjHideUnshippableProducts = functions
+  .runWith({ timeoutSeconds: 540, memory: "512MB" })
+  .https.onCall(async (data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    const limit = Math.min(Number(data?.limit) || 60, 200);
+    const recheckAll = data?.recheckAll === true;
+
+    const db = admin.firestore();
+    const snap = await db
+      .collection("products")
+      .where("isCJProduct", "==", true)
+      .limit(limit)
+      .get();
+
+    const hidden: string[] = [];
+    const kept: string[] = [];
+    const skipped: string[] = [];
+
+    for (const doc of snap.docs) {
+      const p = doc.data();
+
+      // نتخطّى المفحوص مسبقاً ما لم يُطلب إعادة الفحص
+      if (!recheckAll && typeof p.shipsToSA === "boolean") {
+        skipped.push(doc.id);
+        continue;
+      }
+
+      const vid: string = p.cjVariantId || "";
+
+      // بلا معرّف متغيّر لا يمكن طلبه من CJ إطلاقاً
+      if (!vid) {
+        await doc.ref.update({
+          shipsToSA: false,
+          shipsToSAReason: "بلا معرّف متغيّر (vid) — أعد استيراده",
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        hidden.push(p.name || doc.id);
+        continue;
+      }
+
+      try {
+        const shipping = await cj.canShipTo(vid, "SA");
+
+        await doc.ref.update({
+          shipsToSA: shipping.shippable,
+          shipsToSAReason: shipping.shippable
+            ? admin.firestore.FieldValue.delete()
+            : "CJ لا يوفّر شحناً لهذا المنتج إلى السعودية",
+          ...(shipping.warehouse && { cjWarehouse: shipping.warehouse }),
+          shipsToSACheckedAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        if (shipping.shippable) kept.push(p.name || doc.id);
+        else hidden.push(p.name || doc.id);
+      } catch (error) {
+        console.error(`Shipping check failed for ${doc.id}:`, error);
+        skipped.push(doc.id);
+      }
+    }
+
+    return {
+      checked: snap.size,
+      hidden: hidden.length,
+      kept: kept.length,
+      skipped: skipped.length,
+      hiddenNames: hidden.slice(0, 20),
+    };
   });
 
 // ==================== دفع طلب CJ من الرصيد ====================
