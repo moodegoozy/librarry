@@ -1055,10 +1055,11 @@ export const onOrderCreated = functions.firestore
       }
 
       // ===== الدفع من الرصيد =====
-      // يخصم من رصيد CJ فعلياً. مفعّل افتراضياً بطلب صريح من صاحب المتجر
-      // (بدون الدفع يبقى الطلب معلّقاً ولا يشحنه CJ). لإيقافه: أطفئ
-      // «الدفع التلقائي» من إعدادات CJ، فتُحفظ القيمة false ويُحترم هنا.
-      if (settings.autoPayOrders === false) {
+      // يخصم من رصيد CJ فعلياً، لذا مطفأ افتراضياً حتى لا تُدفع طلبات
+      // التجربة. الطلب يصل CJ ويظهر في لوحتهم بحالة «بانتظار الدفع»،
+      // فتتحقق منه قبل الصرف. فعّل «الدفع التلقائي» من إعدادات CJ
+      // حين تجهز للتشغيل الحقيقي.
+      if (settings.autoPayOrders !== true) {
         console.log(
           `CJ order ${cjOrderId} awaiting payment (autoPayOrders disabled)`,
         );

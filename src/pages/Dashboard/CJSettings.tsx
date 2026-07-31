@@ -457,15 +457,16 @@ const CJSettings: React.FC = () => {
                 الدفع التلقائي من رصيد CJ
               </div>
               <div className="toggle-desc">
-                الطلب في CJ يحتاج ثلاث خطوات: إنشاء ← تأكيد ← دفع. بدون الدفع
-                يبقى الطلب معلّقاً ولا يشحنه CJ. تفعيل هذا الخيار يدفع الطلب
-                تلقائياً من رصيدك فور وصوله.
+                الطلب في CJ يحتاج ثلاث خطوات: إنشاء ← تأكيد ← دفع. وهو مطفأ
+                الآن، فالطلب يصل CJ ويظهر «بانتظار الدفع» دون خصم — مناسب
+                للتجربة. فعّله حين تجهز للتشغيل الحقيقي ليُدفع تلقائياً
+                ويشحنه CJ بلا تدخّل.
               </div>
             </div>
             <label className="toggle-switch">
               <input
                 type="checkbox"
-                checked={settings.autoPayOrders !== false}
+                checked={settings.autoPayOrders === true}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
