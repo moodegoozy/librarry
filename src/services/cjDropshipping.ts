@@ -235,3 +235,40 @@ export function calculateProfit(
     profitPercent: Math.round(profitPercent),
   };
 }
+
+// ==================== الاستيراد الاحترافي ====================
+
+export interface CJImportResultItem {
+  pid: string;
+  status: "imported" | "skipped" | "error";
+  productId?: string;
+  name?: string;
+  variants?: number;
+  message?: string;
+}
+
+export interface CJImportResponse {
+  imported: number;
+  skipped: number;
+  failed: number;
+  results: CJImportResultItem[];
+}
+
+/**
+ * استيراد منتجات CJ إلى المتجر عبر الخادم — بكل المتغيّرات والصور
+ * والمخزون الحقيقي، مع منع التكرار تلقائياً.
+ */
+export async function importCJProducts(params: {
+  pids: string[];
+  markup?: number;
+  usdToSar?: number;
+  category?: string;
+  withInventory?: boolean;
+}): Promise<CJImportResponse> {
+  const fn = httpsCallable<typeof params, CJImportResponse>(
+    functions,
+    "cjImportProducts",
+  );
+  const result = await fn(params);
+  return result.data;
+}

@@ -542,3 +542,106 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================
+   ✦ الاستيراد الجماعي
+   ============================================================ */
+.cj-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 14px);
+  box-shadow: 0 2px 8px rgba(12, 35, 64, 0.06);
+}
+
+.cj-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--dark);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cj-select-all input,
+.cj-select-box input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--secondary);
+  cursor: pointer;
+}
+
+.btn-bulk-import {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 22px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(100deg, #ff8a3c, #ff6b1a);
+  color: #fff;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 0.92rem;
+  cursor: pointer;
+  transition: transform 0.25s ease, box-shadow 0.25s ease, filter 0.25s ease;
+}
+
+.btn-bulk-import:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(255, 107, 26, 0.4);
+}
+
+.btn-bulk-import:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+}
+
+.cj-bulk-hint {
+  margin-inline-start: auto;
+  font-size: 0.79rem;
+  color: var(--gray);
+  max-width: 380px;
+  line-height: 1.5;
+}
+
+/* مربع التحديد على البطاقة */
+.cj-product-card {
+  position: relative;
+}
+
+.cj-select-box {
+  position: absolute;
+  top: 10px;
+  inset-inline-start: 10px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  cursor: pointer;
+}
+
+.cj-product-card.is-selected {
+  outline: 2.5px solid var(--secondary);
+  outline-offset: 2px;
+  border-radius: 14px;
+}
+
+@media (max-width: 700px) {
+  .cj-bulk-hint {
+    margin-inline-start: 0;
+    max-width: 100%;
+  }
+}

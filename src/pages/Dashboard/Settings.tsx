@@ -12,8 +12,16 @@ import {
 } from "lucide-react";
 import { useStore } from "../../store/useStore";
 import { getSettings, updateSettings } from "../../services/firestore";
-import { saveTamaraSettings, testTamaraConnection } from "../../services/tamara";
-import { saveTabbySettings, testTabbyConnection } from "../../services/tabby";
+import {
+  saveTamaraSettings,
+  testTamaraConnection,
+  getTamaraSettings,
+} from "../../services/tamara";
+import {
+  saveTabbySettings,
+  testTabbyConnection,
+  getTabbySettings,
+} from "../../services/tabby";
 import {
   saveTapSettings,
   testTapConnection,
@@ -77,6 +85,11 @@ const Settings: React.FC = () => {
     isConnected: false,
   });
   const [tamaraLoading, setTamaraLoading] = useState(false);
+  // المفتاح المحفوظ (مُقنّع — لا يُعاد إرساله للمتصفح)
+  const [tamaraSaved, setTamaraSaved] = useState({
+    hasApiToken: false,
+    apiTokenMasked: "",
+  });
 
   const [tabbySettings, setTabbySettings] = useState({
     publicKey: "",
@@ -84,6 +97,10 @@ const Settings: React.FC = () => {
     isConnected: false,
   });
   const [tabbyLoading, setTabbyLoading] = useState(false);
+  const [tabbySaved, setTabbySaved] = useState({
+    hasSecretKey: false,
+    secretKeyMasked: "",
+  });
 
   const [tapSettings, setTapSettings] = useState({
     publicKey: "",
@@ -137,8 +154,9 @@ const Settings: React.FC = () => {
     };
     fetchSettings();
 
-    // مفاتيح تاب مخزّنة في مستند منفصل (settings/tap) — نجلبها لتعبئة النموذج
-    const fetchTap = async () => {
+    // مفاتيح بوابات الدفع مخزّنة في مستندات منفصلة (settings/tap|tabby|tamara)
+    // — نجلبها لتعبئة النماذج حتى لا تبدو كأنها تُمسح عند كل زيارة.
+    const fetchGateways = async () => {
       try {
         const tap = await getTapSettings();
         setTapSettings((prev) => ({ ...prev, publicKey: tap.publicKey || "" }));
@@ -150,8 +168,32 @@ const Settings: React.FC = () => {
       } catch (error) {
         console.error("Error fetching Tap settings:", error);
       }
+
+      try {
+        const tabby = await getTabbySettings();
+        setTabbySettings((prev) => ({
+          ...prev,
+          publicKey: tabby.publicKey || "",
+        }));
+        setTabbySaved({
+          hasSecretKey: tabby.hasSecretKey,
+          secretKeyMasked: tabby.secretKeyMasked || "",
+        });
+      } catch (error) {
+        console.error("Error fetching Tabby settings:", error);
+      }
+
+      try {
+        const tamara = await getTamaraSettings();
+        setTamaraSaved({
+          hasApiToken: tamara.hasApiToken,
+          apiTokenMasked: tamara.apiTokenMasked || "",
+        });
+      } catch (error) {
+        console.error("Error fetching Tamara settings:", error);
+      }
     };
-    fetchTap();
+    fetchGateways();
   }, []);
 
   const handleSave = async () => {
@@ -184,7 +226,8 @@ const Settings: React.FC = () => {
 
   // اختبار وحفظ إعدادات تمارا
   const handleTestTamara = async () => {
-    if (!tamaraSettings.apiToken) {
+    // إن كان هناك مفتاح محفوظ، نختبره دون الحاجة لإعادة كتابته
+    if (!tamaraSettings.apiToken && !tamaraSaved.hasApiToken) {
       alert("يرجى إدخال مفتاح API");
       return;
     }
@@ -205,13 +248,20 @@ const Settings: React.FC = () => {
   };
 
   const handleSaveTamara = async () => {
-    if (!tamaraSettings.apiToken) {
+    if (!tamaraSettings.apiToken && !tamaraSaved.hasApiToken) {
       alert("يرجى إدخال مفتاح API");
       return;
     }
     setTamaraLoading(true);
     try {
       await saveTamaraSettings(tamaraSettings.apiToken);
+      // نعيد الجلب ليعكس النموذج ما هو محفوظ فعلاً
+      const tamara = await getTamaraSettings();
+      setTamaraSaved({
+        hasApiToken: tamara.hasApiToken,
+        apiTokenMasked: tamara.apiTokenMasked || "",
+      });
+      setTamaraSettings((prev) => ({ ...prev, apiToken: "" }));
       alert("تم حفظ إعدادات تمارا بنجاح");
     } catch (error: any) {
       console.error("Tamara save error:", error);
@@ -223,7 +273,9 @@ const Settings: React.FC = () => {
 
   // اختبار وحفظ إعدادات تابي
   const handleTestTabby = async () => {
-    if (!tabbySettings.publicKey || !tabbySettings.secretKey) {
+    // إن كانت هناك مفاتيح محفوظة، نختبرها دون الحاجة لإعادة كتابتها
+    const hasSaved = !!tabbySettings.publicKey && tabbySaved.hasSecretKey;
+    if ((!tabbySettings.publicKey || !tabbySettings.secretKey) && !hasSaved) {
       alert("يرجى إدخال مفاتيح API");
       return;
     }
@@ -244,13 +296,21 @@ const Settings: React.FC = () => {
   };
 
   const handleSaveTabby = async () => {
-    if (!tabbySettings.publicKey || !tabbySettings.secretKey) {
+    const hasSaved = !!tabbySettings.publicKey && tabbySaved.hasSecretKey;
+    if ((!tabbySettings.publicKey || !tabbySettings.secretKey) && !hasSaved) {
       alert("يرجى إدخال مفاتيح API");
       return;
     }
     setTabbyLoading(true);
     try {
       await saveTabbySettings(tabbySettings.publicKey, tabbySettings.secretKey);
+      // نعيد الجلب ليعكس النموذج ما هو محفوظ فعلاً
+      const tabby = await getTabbySettings();
+      setTabbySaved({
+        hasSecretKey: tabby.hasSecretKey,
+        secretKeyMasked: tabby.secretKeyMasked || "",
+      });
+      setTabbySettings((prev) => ({ ...prev, secretKey: "" }));
       alert("تم حفظ إعدادات تابي بنجاح");
     } catch (error: any) {
       console.error("Tabby save error:", error);
@@ -782,8 +842,25 @@ const Settings: React.FC = () => {
                           isConnected: false,
                         }))
                       }
-                      placeholder="أدخل مفتاح API من تمارا"
+                      placeholder={
+                        tamaraSaved.hasApiToken
+                          ? tamaraSaved.apiTokenMasked
+                          : "أدخل مفتاح API من تمارا"
+                      }
                     />
+                    {tamaraSaved.hasApiToken && (
+                      <small
+                        style={{
+                          display: "block",
+                          marginTop: "6px",
+                          color: "var(--success)",
+                          fontWeight: 600,
+                        }}
+                      >
+                        ✓ مفتاح محفوظ — اتركه فارغاً للإبقاء عليه، أو اكتب
+                        مفتاحاً جديداً لاستبداله
+                      </small>
+                    )}
                   </div>
                   <div className="tamara-actions">
                     <button
@@ -847,8 +924,25 @@ const Settings: React.FC = () => {
                           isConnected: false,
                         }))
                       }
-                      placeholder="sk_xxxxx..."
+                      placeholder={
+                        tabbySaved.hasSecretKey
+                          ? tabbySaved.secretKeyMasked
+                          : "sk_xxxxx..."
+                      }
                     />
+                    {tabbySaved.hasSecretKey && (
+                      <small
+                        style={{
+                          display: "block",
+                          marginTop: "6px",
+                          color: "var(--success)",
+                          fontWeight: 600,
+                        }}
+                      >
+                        ✓ مفتاح محفوظ — اتركه فارغاً للإبقاء عليه، أو اكتب
+                        مفتاحاً جديداً لاستبداله
+                      </small>
+                    )}
                   </div>
                   <div className="tabby-actions">
                     <button

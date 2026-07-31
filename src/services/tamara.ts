@@ -139,3 +139,25 @@ export async function testTamaraConnection(
   const result = await testConnection({ apiToken });
   return result.data as any;
 }
+
+/**
+ * الإعدادات المحفوظة كما يعيدها الخادم (المفتاح مُقنّع)
+ */
+export interface TamaraSavedSettings {
+  exists: boolean;
+  hasApiToken: boolean;
+  apiTokenMasked: string;
+  updatedAt?: string | null;
+}
+
+/**
+ * جلب إعدادات تمارا المحفوظة (للأدمن) — لتعبئة النموذج عند فتح الصفحة
+ */
+export async function getTamaraSettings(): Promise<TamaraSavedSettings> {
+  const getSettings = httpsCallable<void, TamaraSavedSettings>(
+    functions,
+    "tamaraGetSettings"
+  );
+  const result = await getSettings();
+  return result.data;
+}

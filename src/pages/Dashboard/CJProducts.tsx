@@ -16,6 +16,7 @@ import {
   getCJProductDetail,
   calculateSellingPrice,
   calculateProfit,
+  importCJProducts,
   type CJProductResult,
   type CJProductDetail,
 } from "../../services/cjDropshipping";
@@ -103,6 +104,55 @@ const CJProducts: React.FC = () => {
   const [importPrice, setImportPrice] = useState(0);
   const [importCategory, setImportCategory] = useState("");
   const [importing, setImporting] = useState(false);
+
+  // الاستيراد الجماعي
+  const [selectedPids, setSelectedPids] = useState<string[]>([]);
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState("");
+
+  const toggleSelect = (pid: string) => {
+    setSelectedPids((prev) =>
+      prev.includes(pid) ? prev.filter((p) => p !== pid) : [...prev, pid],
+    );
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedPids((prev) =>
+      prev.length === products.length ? [] : products.map((p) => p.pid),
+    );
+  };
+
+  /**
+   * استيراد احترافي عبر الخادم: كل المتغيّرات والصور والمخزون الحقيقي،
+   * مع تخطّي المستورد مسبقاً تلقائياً.
+   */
+  const handleBulkImport = async () => {
+    if (selectedPids.length === 0) return;
+
+    setBulkImporting(true);
+    setBulkProgress(`جاري استيراد ${selectedPids.length} منتج...`);
+
+    try {
+      const res = await importCJProducts({
+        pids: selectedPids,
+        markup: cjSettings?.defaultMarkup,
+        usdToSar: cjSettings?.usdToSar,
+      });
+
+      const parts = [`تم استيراد ${res.imported}`];
+      if (res.skipped) parts.push(`تخطّي ${res.skipped} (مستورد مسبقاً)`);
+      if (res.failed) parts.push(`فشل ${res.failed}`);
+
+      showToast(parts.join(" • "), res.failed ? "error" : "success");
+      setSelectedPids([]);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "خطأ في الاستيراد";
+      showToast(msg, "error");
+    } finally {
+      setBulkImporting(false);
+      setBulkProgress("");
+    }
+  };
 
   const pageSize = 20;
 
@@ -344,6 +394,47 @@ const CJProducts: React.FC = () => {
         </div>
       ) : (
         <>
+          {/* شريط الاستيراد الجماعي */}
+          <div className="cj-bulk-bar">
+            <label className="cj-select-all">
+              <input
+                type="checkbox"
+                checked={
+                  products.length > 0 && selectedPids.length === products.length
+                }
+                onChange={toggleSelectAll}
+              />
+              <span>
+                {selectedPids.length > 0
+                  ? `محدّد ${selectedPids.length} من ${products.length}`
+                  : "تحديد الكل"}
+              </span>
+            </label>
+
+            <button
+              className="btn-bulk-import"
+              onClick={handleBulkImport}
+              disabled={selectedPids.length === 0 || bulkImporting}
+            >
+              {bulkImporting ? (
+                <>
+                  <Loader size={16} className="spinner" />
+                  {bulkProgress || "جاري الاستيراد..."}
+                </>
+              ) : (
+                <>
+                  <Download size={16} />
+                  استيراد المحدّد ({selectedPids.length})
+                </>
+              )}
+            </button>
+
+            <span className="cj-bulk-hint">
+              الاستيراد الاحترافي يجلب كل المتغيّرات والصور والمخزون الحقيقي
+              ويتخطّى المستورد مسبقاً
+            </span>
+          </div>
+
           {/* شبكة المنتجات */}
           <div className="cj-products-grid">
             {products.map((product) => {
@@ -355,9 +446,21 @@ const CJProducts: React.FC = () => {
                 markup,
               );
 
+              const isSelected = selectedPids.includes(product.pid);
+
               return (
-                <div key={product.pid} className="cj-product-card">
-                  <div 
+                <div
+                  key={product.pid}
+                  className={`cj-product-card${isSelected ? " is-selected" : ""}`}
+                >
+                  <label className="cj-select-box" title="تحديد للاستيراد">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelect(product.pid)}
+                    />
+                  </label>
+                  <div
                     className="product-image-bg"
                     style={{
                       backgroundImage: `url(${resolveCJImage(product.productImage)})`,

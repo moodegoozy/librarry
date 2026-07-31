@@ -149,3 +149,27 @@ export async function testTabbyConnection(
   const result = await testConnection({ publicKey, secretKey });
   return result.data as any;
 }
+
+/**
+ * الإعدادات المحفوظة كما يعيدها الخادم (السر مُقنّع)
+ */
+export interface TabbySavedSettings {
+  exists: boolean;
+  publicKey: string;
+  hasSecretKey: boolean;
+  secretKeyMasked: string;
+  isLive?: boolean;
+  updatedAt?: string | null;
+}
+
+/**
+ * جلب إعدادات تابي المحفوظة (للأدمن) — لتعبئة النموذج عند فتح الصفحة
+ */
+export async function getTabbySettings(): Promise<TabbySavedSettings> {
+  const getSettings = httpsCallable<void, TabbySavedSettings>(
+    functions,
+    "tabbyGetSettings"
+  );
+  const result = await getSettings();
+  return result.data;
+}

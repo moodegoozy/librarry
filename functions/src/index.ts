@@ -79,14 +79,9 @@ export const cjTestConnection = functions.https.onCall(
   async (data, context) => {
     await verifyAdmin(context.auth ?? undefined);
     const { email, apiKey } = data;
-    if (!email)
-      throw new functions.https.HttpsError("invalid-argument", "بريد CJ مطلوب");
-    if (!apiKey)
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "مفتاح API مطلوب",
-      );
-    return cj.testConnection(email, apiKey);
+    // التوثيق الرسمي يتطلب مفتاح API فقط؛ البريد اختياري (للحسابات القديمة).
+    // وإن تُرك المفتاح فارغاً نختبر المحفوظ مسبقاً.
+    return cj.testConnection(email || "", apiKey || "");
   },
 );
 
@@ -165,6 +160,344 @@ export const cjGetProductInventory = functions.https.onCall(
     }
   },
 );
+
+// ==================== استيراد احترافي لمنتجات CJ ====================
+
+/** يزيل وسوم HTML من وصف CJ */
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * حقول صور CJ تأتي أحياناً كمصفوفة JSON داخل نص.
+ * نُطبّعها دائماً إلى مصفوفة روابط نظيفة.
+ */
+function normalizeImages(raw: unknown): string[] {
+  if (!raw) return [];
+
+  if (Array.isArray(raw)) {
+    return raw.filter((u): u is string => typeof u === "string" && !!u.trim());
+  }
+
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (u): u is string => typeof u === "string" && !!u.trim(),
+          );
+        }
+      } catch {
+        // ليست JSON صالحة — نعاملها كرابط مفرد
+      }
+    }
+    return trimmed ? [trimmed] : [];
+  }
+
+  return [];
+}
+
+/** حساب سعر البيع: سعر CJ بالدولار × الصرف + هامش الربح */
+function computeSellingPrice(
+  usdPrice: number,
+  usdToSar: number,
+  markupPercent: number,
+): number {
+  const cost = usdPrice * usdToSar;
+  return Math.round(cost * (1 + markupPercent / 100) * 100) / 100;
+}
+
+interface CJVariantRaw {
+  vid?: string;
+  variantSku?: string;
+  variantNameEn?: string;
+  variantName?: string;
+  variantImage?: unknown;
+  variantSellPrice?: number;
+  variantKey?: string;
+  variantStandard?: string;
+}
+
+/**
+ * استيراد منتجات CJ إلى المتجر — بكل المتغيّرات والصور والمخزون الحقيقي.
+ *
+ * يعالج ما كان ناقصاً في الاستيراد القديم:
+ *  - كل المتغيّرات (لا متغيّراً واحداً)، كل واحد بسعره ومخزونه ومعرّفه
+ *  - كل صور المعرض (لا صورة واحدة)
+ *  - المخزون الحقيقي من CJ (لا 999 ثابتة)
+ *  - منع التكرار بالبحث عن cjProductId
+ *
+ * كل طلبات CJ تمر عبر منظّم المعدّل في العميل، لذا المهلة طويلة.
+ */
+export const cjImportProducts = functions
+  .runWith({ timeoutSeconds: 540, memory: "1GB" })
+  .https.onCall(async (data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    const pids: string[] = Array.isArray(data?.pids)
+      ? data.pids.filter((p: unknown): p is string => typeof p === "string")
+      : [];
+
+    if (pids.length === 0) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "يجب تحديد منتج واحد على الأقل",
+      );
+    }
+
+    if (pids.length > 50) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "الحد الأقصى ٥٠ منتجاً في الدفعة الواحدة",
+      );
+    }
+
+    const db = admin.firestore();
+    const settings =
+      (await db.doc("settings/cjDropshipping").get()).data() || {};
+
+    const usdToSar = Number(data?.usdToSar) || settings.usdToSar || 3.75;
+    const markup = Number(data?.markup) || settings.defaultMarkup || 30;
+    const categoryOverride: string = data?.category || "";
+    const withInventory = data?.withInventory !== false;
+    // نحدّ استعلامات المخزون لكل منتج — كل استعلام طلب مستقل (١ طلب/ثانية)
+    const maxInventoryLookups = Number(data?.maxInventoryLookups) || 12;
+
+    const results: {
+      pid: string;
+      status: "imported" | "skipped" | "error";
+      productId?: string;
+      name?: string;
+      variants?: number;
+      message?: string;
+    }[] = [];
+
+    for (const pid of pids) {
+      try {
+        // ١) منع التكرار
+        const existing = await db
+          .collection("products")
+          .where("cjProductId", "==", pid)
+          .limit(1)
+          .get();
+
+        if (!existing.empty) {
+          results.push({
+            pid,
+            status: "skipped",
+            productId: existing.docs[0].id,
+            message: "المنتج مستورد مسبقاً",
+          });
+          continue;
+        }
+
+        // ٢) تفاصيل المنتج
+        const detailRes = (await cj.getProductDetail(pid)) as {
+          result?: boolean;
+          message?: string;
+          data?: Record<string, unknown>;
+        };
+
+        if (!detailRes?.result || !detailRes.data) {
+          results.push({
+            pid,
+            status: "error",
+            message: detailRes?.message || "تعذّر جلب تفاصيل المنتج",
+          });
+          continue;
+        }
+
+        const d = detailRes.data;
+        const nameEn = String(d.productNameEn || d.productName || "منتج");
+
+        // ٣) الصور — كل المعرض
+        const gallery = [
+          ...normalizeImages(d.bigImage),
+          ...normalizeImages(d.productImageSet),
+          ...normalizeImages(d.productImage),
+        ];
+
+        // ٤) المتغيّرات
+        let rawVariants: CJVariantRaw[] = Array.isArray(d.variants)
+          ? (d.variants as CJVariantRaw[])
+          : [];
+
+        // بعض الردود لا تُضمّن المتغيّرات — نجلبها بطلب مستقل
+        if (rawVariants.length === 0) {
+          try {
+            const varRes = (await cj.getProductVariants(pid)) as {
+              result?: boolean;
+              data?: unknown;
+            };
+            if (varRes?.result && Array.isArray(varRes.data)) {
+              rawVariants = varRes.data as CJVariantRaw[];
+            }
+          } catch (error) {
+            console.warn(`CJ import: تعذّر جلب متغيّرات ${pid}`, error);
+          }
+        }
+
+        const baseUsdPrice = Number(d.sellPrice) || 0;
+
+        // ٥) بناء المتغيّرات مع المخزون الحقيقي
+        const variants: Record<string, unknown>[] = [];
+        const optionValues: string[] = [];
+        let totalStock = 0;
+        let inventoryLookups = 0;
+
+        for (const v of rawVariants) {
+          if (!v.vid) continue;
+
+          const label =
+            v.variantKey ||
+            v.variantNameEn ||
+            v.variantStandard ||
+            v.variantSku ||
+            v.vid;
+
+          const variantUsd = Number(v.variantSellPrice) || baseUsdPrice;
+
+          let stock = 0;
+          if (withInventory && inventoryLookups < maxInventoryLookups) {
+            inventoryLookups++;
+            try {
+              const invRes = (await cj.getProductInventory(v.vid)) as {
+                result?: boolean;
+                data?: unknown;
+              };
+              if (invRes?.result && Array.isArray(invRes.data)) {
+                stock = (invRes.data as Record<string, unknown>[]).reduce(
+                  (sum, w) =>
+                    sum +
+                    (Number(w.totalInventoryNum) ||
+                      Number(w.storageNum) ||
+                      Number(w.cjInventoryNum) ||
+                      0),
+                  0,
+                );
+              }
+            } catch (error) {
+              console.warn(`CJ import: تعذّر جلب مخزون ${v.vid}`, error);
+            }
+          }
+
+          totalStock += stock;
+          optionValues.push(label);
+
+          variants.push({
+            id: v.vid,
+            sku: v.variantSku || "",
+            // محور واحد يمثّل المتغيّر الفعلي (لون-مقاس مثلاً) — كل خيار
+            // يقابل vid حقيقياً بسعره ومخزونه، فلا تظهر تركيبات غير متاحة
+            options: { الخيار: label },
+            price: computeSellingPrice(variantUsd, usdToSar, markup),
+            stock,
+            images: normalizeImages(v.variantImage),
+            supplierVariantId: v.vid,
+            cjSourcePrice: variantUsd,
+          });
+        }
+
+        const hasVariants = variants.length > 1;
+
+        // ٦) السعر المعروض = أقل سعر متغيّر (أو سعر المنتج)
+        const variantPrices = variants
+          .map((v) => Number(v.price))
+          .filter((p) => p > 0);
+        const price = variantPrices.length
+          ? Math.min(...variantPrices)
+          : computeSellingPrice(baseUsdPrice, usdToSar, markup);
+
+        // إن لم نستعلم عن المخزون (أو لا متغيّرات) نضع مخزوناً افتراضياً معقولاً
+        const stock =
+          withInventory && variants.length > 0 ? totalStock : Number(d.listedNum) || 100;
+
+        const firstVariant = rawVariants[0];
+        const images = [
+          ...gallery,
+          ...variants.flatMap((v) => (v.images as string[]) || []),
+        ].filter((url, i, arr) => url && arr.indexOf(url) === i);
+
+        const newProduct: Record<string, unknown> = {
+          // الاسم يبقى إنجليزياً حتى يُترجم — نُعلّمه ليسهل تصفيته لاحقاً
+          name: nameEn,
+          nameEn,
+          needsTranslation: true,
+          description: d.description
+            ? stripHtmlTags(String(d.description))
+            : nameEn,
+          price,
+          category: categoryOverride || String(d.categoryName || "عام"),
+          images: images.slice(0, 12),
+          stock,
+          featured: false,
+          specs: {},
+
+          hasVariants,
+          ...(hasVariants && {
+            variantTypes: [
+              {
+                name: "الخيار",
+                nameEn: "Option",
+                options: optionValues.map((value) => ({ name: value, value })),
+              },
+            ],
+            variants,
+          }),
+
+          // حقول CJ
+          isCJProduct: true,
+          cjProductId: pid,
+          cjVariantId: firstVariant?.vid || "",
+          cjSku: String(d.productSku || firstVariant?.variantSku || ""),
+          cjCategoryId: String(d.categoryId || ""),
+          cjSourcePrice: baseUsdPrice,
+          cjImageUrl: gallery[0] || "",
+
+          supplierName: "CJ Dropshipping",
+          supplierPrice: baseUsdPrice * usdToSar,
+          supplierUrl: `https://cjdropshipping.com/product/${pid}`,
+          externalId: pid,
+          profitMargin: markup,
+          autoSync: true,
+          lastSyncAt: admin.firestore.FieldValue.serverTimestamp(),
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        };
+
+        const ref = await db.collection("products").add(newProduct);
+
+        results.push({
+          pid,
+          status: "imported",
+          productId: ref.id,
+          name: nameEn,
+          variants: variants.length,
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "خطأ غير متوقع";
+        console.error(`CJ import failed for ${pid}:`, msg);
+        results.push({ pid, status: "error", message: msg });
+      }
+    }
+
+    return {
+      imported: results.filter((r) => r.status === "imported").length,
+      skipped: results.filter((r) => r.status === "skipped").length,
+      failed: results.filter((r) => r.status === "error").length,
+      results,
+    };
+  });
 
 // ==================== تصنيفات CJ ====================
 export const cjGetCategories = functions.https.onCall(
@@ -441,8 +774,11 @@ export const onOrderUpdated = functions.firestore
   });
 
 // ==================== مزامنة حالة الطلبات (يدوي) ====================
-export const cjSyncOrderStatuses = functions.https.onCall(
-  async (_data, context) => {
+// المزامنة تمر عبر منظّم معدّل CJ (طلب/ثانية للحساب المجاني)، لذا نمنحها
+// مهلة أطول ونحدّ الدفعة حتى لا تنتهي المهلة عند وجود طلبات كثيرة.
+export const cjSyncOrderStatuses = functions
+  .runWith({ timeoutSeconds: 540, memory: "512MB" })
+  .https.onCall(async (_data, context) => {
     await verifyAdmin(context.auth ?? undefined);
 
     const db = admin.firestore();
@@ -450,6 +786,7 @@ export const cjSyncOrderStatuses = functions.https.onCall(
       .collection("orders")
       .where("isCJOrder", "==", true)
       .where("status", "not-in", ["delivered", "cancelled"])
+      .limit(400)
       .get();
 
     const results: { orderId: string; status: string; error?: string }[] = [];
@@ -496,9 +833,9 @@ export const cjSyncOrderStatuses = functions.https.onCall(
       }
     }
 
-    return { synced: results.length, results };
-  },
-);
+    const failed = results.filter((r) => r.status === "error").length;
+    return { synced: results.length - failed, failed, results };
+  });
 
 // ==================== Yakkyofy Dropshipping ====================
 // ملاحظة: Yakkyofy REST API يدعم فقط Orders (إنشاء + جلب)
@@ -1134,24 +1471,62 @@ export const tamaraSaveSettings = functions.https.onCall(
 
     const { apiToken } = data;
 
-    if (!apiToken) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "مفتاح API مطلوب"
-      );
-    }
-
     try {
-      await admin.firestore().doc("settings/tamara").set({
-        apiToken,
+      const ref = admin.firestore().doc("settings/tamara");
+      const existing = (await ref.get()).data() || {};
+
+      // نُبقي المفتاح المحفوظ إن تُرك الحقل فارغاً
+      const finalToken = apiToken || existing.apiToken;
+
+      if (!finalToken) {
+        throw new functions.https.HttpsError(
+          "invalid-argument",
+          "مفتاح API مطلوب"
+        );
+      }
+
+      await ref.set({
+        apiToken: finalToken,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedBy: context.auth!.uid,
       });
 
       return { success: true, message: "تم حفظ إعدادات Tamara بنجاح" };
     } catch (error) {
+      if (error instanceof functions.https.HttpsError) throw error;
       console.error("Tamara save settings error:", error);
       const msg = error instanceof Error ? error.message : "خطأ في حفظ الإعدادات";
+      throw new functions.https.HttpsError("internal", msg);
+    }
+  }
+);
+
+// ==================== Tamara - جلب الإعدادات المحفوظة ====================
+// لا نُرجع المفتاح أبداً — فقط إشارة وجوده ونسخة مُقنّعة
+export const tamaraGetSettings = functions.https.onCall(
+  async (_data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    try {
+      const snap = await admin.firestore().doc("settings/tamara").get();
+
+      if (!snap.exists) {
+        return { exists: false, hasApiToken: false, apiTokenMasked: "" };
+      }
+
+      const d = snap.data() || {};
+      const token: string = d.apiToken || "";
+
+      return {
+        exists: true,
+        hasApiToken: !!token,
+        // توكن تمارا JWT طويل — نعرض آخر ٦ خانات فقط
+        apiTokenMasked: token ? `••••••••${token.slice(-6)}` : "",
+        updatedAt: d.updatedAt?.toDate?.()?.toISOString() || null,
+      };
+    } catch (error) {
+      console.error("Tamara get settings error:", error);
+      const msg = error instanceof Error ? error.message : "خطأ في جلب الإعدادات";
       throw new functions.https.HttpsError("internal", msg);
     }
   }
@@ -1164,7 +1539,16 @@ export const tamaraTestConnection = functions.https.onCall(
 
     const { apiToken } = data;
 
-    if (!apiToken) {
+    // إن لم يُرسل مفتاح، نختبر المحفوظ مسبقاً
+    let testToken = apiToken;
+    if (!testToken) {
+      const saved = (
+        await admin.firestore().doc("settings/tamara").get()
+      ).data();
+      testToken = saved?.apiToken;
+    }
+
+    if (!testToken) {
       throw new functions.https.HttpsError(
         "invalid-argument",
         "مفتاح API مطلوب للاختبار"
@@ -1173,7 +1557,7 @@ export const tamaraTestConnection = functions.https.onCall(
 
     try {
       // تعيين المفتاح مؤقتاً للاختبار
-      tamara.setApiToken(apiToken);
+      tamara.setApiToken(testToken);
 
       // محاولة التحقق من أهلية عميل وهمي
       const result = await tamara.checkCustomerEligibility(
@@ -1417,25 +1801,70 @@ export const tabbySaveSettings = functions.https.onCall(
 
     const { publicKey, secretKey } = data;
 
-    if (!publicKey || !secretKey) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "مفاتيح API مطلوبة"
-      );
-    }
-
     try {
-      await admin.firestore().doc("settings/tabby").set({
-        publicKey,
-        secretKey,
+      const ref = admin.firestore().doc("settings/tabby");
+      const existing = (await ref.get()).data() || {};
+
+      // نُبقي المحفوظ إن تُرك الحقل فارغاً
+      const finalPublic = publicKey || existing.publicKey;
+      const finalSecret = secretKey || existing.secretKey;
+
+      if (!finalPublic || !finalSecret) {
+        throw new functions.https.HttpsError(
+          "invalid-argument",
+          "مفاتيح API مطلوبة"
+        );
+      }
+
+      await ref.set({
+        publicKey: finalPublic,
+        secretKey: finalSecret,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedBy: context.auth!.uid,
       });
 
       return { success: true, message: "تم حفظ إعدادات Tabby بنجاح" };
     } catch (error) {
+      if (error instanceof functions.https.HttpsError) throw error;
       console.error("Tabby save settings error:", error);
       const msg = error instanceof Error ? error.message : "خطأ في حفظ الإعدادات";
+      throw new functions.https.HttpsError("internal", msg);
+    }
+  }
+);
+
+// ==================== Tabby - جلب الإعدادات المحفوظة ====================
+// المفتاح العام كاملاً، والسري **مُقنّعاً** فقط
+export const tabbyGetSettings = functions.https.onCall(
+  async (_data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    try {
+      const snap = await admin.firestore().doc("settings/tabby").get();
+
+      if (!snap.exists) {
+        return {
+          exists: false,
+          publicKey: "",
+          hasSecretKey: false,
+          secretKeyMasked: "",
+        };
+      }
+
+      const d = snap.data() || {};
+      const secret: string = d.secretKey || "";
+
+      return {
+        exists: true,
+        publicKey: d.publicKey || "",
+        hasSecretKey: !!secret,
+        secretKeyMasked: maskKey(secret),
+        isLive: !secret.includes("test"),
+        updatedAt: d.updatedAt?.toDate?.()?.toISOString() || null,
+      };
+    } catch (error) {
+      console.error("Tabby get settings error:", error);
+      const msg = error instanceof Error ? error.message : "خطأ في جلب الإعدادات";
       throw new functions.https.HttpsError("internal", msg);
     }
   }
@@ -1448,7 +1877,18 @@ export const tabbyTestConnection = functions.https.onCall(
 
     const { publicKey, secretKey } = data;
 
-    if (!publicKey || !secretKey) {
+    // إن لم تُرسل مفاتيح، نختبر المحفوظة مسبقاً
+    let testPublic = publicKey;
+    let testSecret = secretKey;
+    if (!testPublic || !testSecret) {
+      const saved = (
+        await admin.firestore().doc("settings/tabby").get()
+      ).data();
+      testPublic = testPublic || saved?.publicKey;
+      testSecret = testSecret || saved?.secretKey;
+    }
+
+    if (!testPublic || !testSecret) {
       throw new functions.https.HttpsError(
         "invalid-argument",
         "مفاتيح API مطلوبة للاختبار"
@@ -1457,7 +1897,7 @@ export const tabbyTestConnection = functions.https.onCall(
 
     try {
       // تعيين المفاتيح مؤقتاً للاختبار
-      tabby.setApiKeys(publicKey, secretKey);
+      tabby.setApiKeys(testPublic, testSecret);
 
       // محاولة إنشاء جلسة وهمية للتحقق من صحة المفاتيح
       // لن ننشئ جلسة فعلية، فقط نتحقق من أن المفاتيح صحيحة
@@ -1525,6 +1965,17 @@ function parseTapPhone(rawPhone: string): { country_code: string; number: string
 // رابط الـ webhook الذي يستدعيه تاب عند تغيّر حالة الدفع
 const TAP_WEBHOOK_URL =
   "https://us-central1-jabouri-digital-library.cloudfunctions.net/tapWebhook";
+
+/**
+ * تقنيع مفتاح سري للعرض في لوحة التحكم — نحفظ البادئة المعروفة
+ * وآخر ٤ خانات فقط، فلا يُعاد إرسال السر كاملاً للمتصفح أبداً.
+ */
+function maskKey(key: string): string {
+  if (!key) return "";
+  const prefixes = ["sk_live_", "sk_test_", "pk_live_", "pk_test_"];
+  const prefix = prefixes.find((p) => key.startsWith(p)) || "";
+  return `${prefix}••••••••${key.slice(-4)}`;
+}
 
 /**
  * إنشاء/تعليم طلب تاب كمدفوع بشكل idempotent بعد تأكيد الدفع فعلياً من تاب.
@@ -1801,21 +2252,12 @@ export const tapGetSettings = functions.https.onCall(async (_data, context) => {
 
     const d = snap.data() || {};
     const secret: string = d.secretKey || "";
-    const maskSecret = (k: string): string => {
-      if (!k) return "";
-      const prefix = k.startsWith("sk_live_")
-        ? "sk_live_"
-        : k.startsWith("sk_test_")
-          ? "sk_test_"
-          : "";
-      return `${prefix}••••••••${k.slice(-4)}`;
-    };
 
     return {
       exists: true,
       publicKey: d.publicKey || "",
       hasSecretKey: !!secret,
-      secretKeyMasked: maskSecret(secret),
+      secretKeyMasked: maskKey(secret),
       isLive: secret.startsWith("sk_live_"),
       updatedAt: d.updatedAt?.toDate?.()?.toISOString() || null,
     };

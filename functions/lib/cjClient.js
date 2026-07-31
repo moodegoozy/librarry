@@ -36,6 +36,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.CJApiError = void 0;
 exports.searchProducts = searchProducts;
 exports.getProductDetail = getProductDetail;
 exports.getProductVariants = getProductVariants;
@@ -49,106 +50,243 @@ exports.calculateFreight = calculateFreight;
 exports.getTrackingInfo = getTrackingInfo;
 exports.getCJBalance = getCJBalance;
 exports.testConnection = testConnection;
+exports.logout = logout;
 const node_fetch_1 = __importDefault(require("node-fetch"));
 const admin = __importStar(require("firebase-admin"));
 const CJ_BASE_URL = "https://developers.cjdropshipping.com/api2.0/v1";
-// الحصول على التوكن من Firestore أو إنشاء واحد جديد
-async function getValidAccessToken() {
-    const db = admin.firestore();
-    const settingsDoc = await db.doc("settings/cjDropshipping").get();
-    const settings = settingsDoc.data();
-    if (!(settings === null || settings === void 0 ? void 0 : settings.email) || !(settings === null || settings === void 0 ? void 0 : settings.apiKey)) {
-        throw new Error("بيانات CJ غير مُعدة. يرجى إدخال البريد ومفتاح API في إعدادات CJ.");
+const SETTINGS_DOC = "settings/cjDropshipping";
+/**
+ * قيود CJ الرسمية (من التوثيق):
+ * - التوكن صالح ١٥ يوماً، وتوكن التجديد ١٨٠ يوماً.
+ * - نقطة getAccessToken محدودة بطلب واحد في الثانية (QPS=1)، والخادم يُعيد
+ *   نفس التوكن خلال ٢٤ ساعة لنفس الحساب.
+ * - حد الحساب المجاني طلب واحد/ثانية (Plus=2، Prime=4، Advanced=6).
+ * المرجع: developers.cjdropshipping.com/en/api/api2/standard/limit.html
+ */
+const DEFAULT_REQUESTS_PER_SECOND = 1;
+// نجدّد التوكن قبل انتهائه بساعة تفادياً لانتهائه أثناء طلب جارٍ
+const TOKEN_EXPIRY_BUFFER_MS = 60 * 60 * 1000;
+const MAX_RETRIES = 3;
+/** خطأ يحمل تفاصيل استجابة CJ لتشخيص أدق */
+class CJApiError extends Error {
+    constructor(message, code, httpStatus, endpoint) {
+        super(message);
+        this.code = code;
+        this.httpStatus = httpStatus;
+        this.endpoint = endpoint;
+        this.name = "CJApiError";
     }
-    // التحقق من صلاحية التوكن الحالي
-    if (settings.accessToken && settings.tokenExpiresAt) {
-        const expiryDate = settings.tokenExpiresAt.toDate
-            ? settings.tokenExpiresAt.toDate()
-            : new Date(settings.tokenExpiresAt);
-        if (expiryDate > new Date()) {
-            return settings.accessToken;
-        }
+}
+exports.CJApiError = CJApiError;
+// ==================== ذاكرة التوكن ====================
+// نسخة في الذاكرة تعيش مع نسخة الدالة (Cloud Functions تُعيد استخدامها)،
+// فتقلّ قراءات Firestore وطلبات المصادقة بشكل كبير.
+let cachedToken = null;
+// طلب مصادقة واحد فقط في اللحظة الواحدة — يمنع تدافع الطلبات المتزامنة
+// على نقطة getAccessToken المحدودة بـ QPS=1.
+let tokenInFlight = null;
+// ==================== منظّم معدّل الطلبات ====================
+// نُسلسل الطلبات ونضمن فاصلاً زمنياً بينها احتراماً لحد الحساب.
+let lastRequestAt = 0;
+let requestChain = Promise.resolve();
+let minIntervalMs = 1000 / DEFAULT_REQUESTS_PER_SECOND;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** ينفّذ المهمة ضمن الطابور مع احترام الفاصل الزمني */
+function schedule(task) {
+    const run = requestChain.then(async () => {
+        const wait = lastRequestAt + minIntervalMs - Date.now();
+        if (wait > 0)
+            await sleep(wait);
+        lastRequestAt = Date.now();
+        return task();
+    });
+    // نُبقي السلسلة حيّة حتى لو فشلت المهمة الحالية
+    requestChain = run.catch(() => undefined);
+    return run;
+}
+async function readSettings() {
+    const snap = await admin.firestore().doc(SETTINGS_DOC).get();
+    const settings = (snap.data() || {});
+    if (settings.requestsPerSecond && settings.requestsPerSecond > 0) {
+        minIntervalMs = 1000 / settings.requestsPerSecond;
     }
-    // محاولة تجديد التوكن
-    if (settings.refreshToken) {
-        try {
-            const refreshed = await refreshAccessToken(settings.refreshToken);
-            await db.doc("settings/cjDropshipping").update({
-                accessToken: refreshed.accessToken,
-                refreshToken: refreshed.refreshToken,
-                tokenExpiresAt: new Date(refreshed.accessTokenExpiryDate),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-            return refreshed.accessToken;
-        }
-        catch (_a) {
-            // فشل التجديد، نحصل على توكن جديد
-        }
-    }
-    // الحصول على توكن جديد
-    const tokens = await getNewAccessToken(settings.email, settings.apiKey);
-    await db.doc("settings/cjDropshipping").update({
+    return settings;
+}
+async function persistTokens(tokens) {
+    await admin
+        .firestore()
+        .doc(SETTINGS_DOC)
+        .set({
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
         tokenExpiresAt: new Date(tokens.accessTokenExpiryDate),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
-    return tokens.accessToken;
+    }, { merge: true });
+    cachedToken = {
+        value: tokens.accessToken,
+        expiresAt: new Date(tokens.accessTokenExpiryDate).getTime(),
+    };
 }
-// الحصول على توكن جديد من CJ باستخدام البريد ومفتاح API
-async function getNewAccessToken(email, password) {
-    console.log("CJ Auth: requesting new access token with email:", email);
-    const response = await (0, node_fetch_1.default)(`${CJ_BASE_URL}/authentication/getAccessToken`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-    });
-    const data = await response.json();
-    console.log("CJ Auth response:", JSON.stringify({
-        result: data.result,
-        code: data.code,
-        message: data.message,
-        hasData: !!data.data,
-    }));
-    if (!data.result || data.code !== 200) {
-        throw new Error(`فشل الحصول على توكن CJ: ${data.message || "خطأ غير معروف"} (code: ${data.code})`);
+/** الحصول على توكن صالح — مع ذاكرة، وحماية من التدافع، وهامش أمان */
+async function getValidAccessToken(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh &&
+        cachedToken &&
+        cachedToken.expiresAt - TOKEN_EXPIRY_BUFFER_MS > now) {
+        return cachedToken.value;
     }
-    return data.data;
+    // طلب واحد فقط يتولّى التجديد، والبقية تنتظر نتيجته
+    if (tokenInFlight)
+        return tokenInFlight;
+    tokenInFlight = (async () => {
+        try {
+            const settings = await readSettings();
+            if (!settings.apiKey) {
+                throw new CJApiError("بيانات CJ غير مُعدة. يرجى إدخال مفتاح API في إعدادات CJ.");
+            }
+            // التوكن المحفوظ في Firestore قد يكون صالحاً (نسخة أخرى جدّدته)
+            if (!forceRefresh && settings.accessToken && settings.tokenExpiresAt) {
+                const raw = settings.tokenExpiresAt;
+                const expiry = typeof raw === "object" && raw !== null && "toDate" in raw && raw.toDate
+                    ? raw.toDate()
+                    : new Date(raw);
+                if (expiry.getTime() - TOKEN_EXPIRY_BUFFER_MS > now) {
+                    cachedToken = {
+                        value: settings.accessToken,
+                        expiresAt: expiry.getTime(),
+                    };
+                    return settings.accessToken;
+                }
+            }
+            // نحاول التجديد أولاً (أخف من مصادقة كاملة)
+            if (settings.refreshToken) {
+                try {
+                    const refreshed = await refreshAccessToken(settings.refreshToken);
+                    await persistTokens(refreshed);
+                    return refreshed.accessToken;
+                }
+                catch (error) {
+                    console.warn("CJ: فشل تجديد التوكن، سنطلب توكناً جديداً:", error instanceof Error ? error.message : error);
+                }
+            }
+            const tokens = await getNewAccessToken(settings.apiKey, settings.email);
+            await persistTokens(tokens);
+            return tokens.accessToken;
+        }
+        finally {
+            tokenInFlight = null;
+        }
+    })();
+    return tokenInFlight;
 }
-// تجديد التوكن
+/**
+ * طلب توكن جديد.
+ * التوثيق الحالي يستخدم { apiKey } فقط، لكن الحسابات القديمة قد تتطلب
+ * { email, password } — نجرّب الصيغة الرسمية ثم نرجع للقديمة عند الفشل.
+ */
+async function getNewAccessToken(apiKey, email) {
+    const attempt = async (payload, label) => {
+        const response = await schedule(() => (0, node_fetch_1.default)(`${CJ_BASE_URL}/authentication/getAccessToken`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        }));
+        const data = (await response.json());
+        if (!data.result || data.code !== 200 || !data.data) {
+            throw new CJApiError(`فشل الحصول على توكن CJ (${label}): ${data.message || "خطأ غير معروف"}`, data.code, response.status, "/authentication/getAccessToken");
+        }
+        return data.data;
+    };
+    try {
+        return await attempt({ apiKey }, "apiKey");
+    }
+    catch (error) {
+        if (!email)
+            throw error;
+        console.warn("CJ: صيغة apiKey فشلت، نجرّب صيغة البريد/كلمة المرور القديمة");
+        return attempt({ email, password: apiKey }, "email+password");
+    }
+}
 async function refreshAccessToken(refreshToken) {
-    const response = await (0, node_fetch_1.default)(`${CJ_BASE_URL}/authentication/refreshAccessToken`, {
+    const response = await schedule(() => (0, node_fetch_1.default)(`${CJ_BASE_URL}/authentication/refreshAccessToken`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken }),
-    });
-    const data = await response.json();
-    if (!data.result || data.code !== 200) {
-        throw new Error("فشل تجديد توكن CJ");
+    }));
+    const data = (await response.json());
+    if (!data.result || data.code !== 200 || !data.data) {
+        throw new CJApiError(`فشل تجديد توكن CJ: ${data.message || "خطأ غير معروف"}`, data.code, response.status, "/authentication/refreshAccessToken");
     }
     return data.data;
 }
-// طلب عام مع التوكن
+/** هل الخطأ يستحق إعادة المحاولة؟ (تجاوز حد، أو خطأ خادم مؤقت) */
+function isRetryable(httpStatus, code) {
+    if (httpStatus === 429 || httpStatus >= 500)
+        return true;
+    // أكواد CJ الشائعة لتجاوز حد الطلبات
+    return code === 1600300 || code === 429;
+}
+/** هل الخطأ بسبب توكن منتهٍ/غير صالح؟ */
+function isAuthError(httpStatus, code, message) {
+    if (httpStatus === 401 || httpStatus === 403)
+        return true;
+    if (code === 1600200 || code === 1600100)
+        return true;
+    const m = (message || "").toLowerCase();
+    return m.includes("token") && (m.includes("expire") || m.includes("invalid"));
+}
+/**
+ * طلب عام إلى CJ — يمر عبر منظّم المعدّل، ويعيد المحاولة تلقائياً عند
+ * تجاوز الحد أو أخطاء الخادم، ويعيد المصادقة مرة واحدة عند انتهاء التوكن.
+ */
 async function cjRequest(endpoint, method = "GET", body, queryParams) {
-    const token = await getValidAccessToken();
     let url = `${CJ_BASE_URL}${endpoint}`;
     if (queryParams) {
-        const params = new URLSearchParams(queryParams);
-        url += `?${params.toString()}`;
+        url += `?${new URLSearchParams(queryParams).toString()}`;
     }
-    const options = {
-        method,
-        headers: {
-            "Content-Type": "application/json",
-            "CJ-Access-Token": token,
-        },
-    };
-    if (body && (method === "POST" || method === "PATCH")) {
-        options.body = JSON.stringify(body);
+    let reAuthed = false;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        const token = await getValidAccessToken(reAuthed);
+        const options = {
+            method,
+            headers: {
+                "Content-Type": "application/json",
+                "CJ-Access-Token": token,
+            },
+        };
+        if (body && (method === "POST" || method === "PATCH")) {
+            options.body = JSON.stringify(body);
+        }
+        const response = await schedule(() => (0, node_fetch_1.default)(url, options));
+        let data;
+        try {
+            data = (await response.json());
+        }
+        catch (_a) {
+            throw new CJApiError(`رد غير صالح من CJ (HTTP ${response.status})`, undefined, response.status, endpoint);
+        }
+        // توكن منتهٍ — نعيد المصادقة ونحاول مرة واحدة
+        if (!reAuthed &&
+            isAuthError(response.status, data.code, data.message)) {
+            console.warn(`CJ: توكن غير صالح على ${endpoint} — إعادة مصادقة`);
+            cachedToken = null;
+            reAuthed = true;
+            continue;
+        }
+        // تجاوز حد أو خطأ خادم — تراجع أسّي
+        if (attempt < MAX_RETRIES &&
+            isRetryable(response.status, data.code)) {
+            const backoff = 2 ** attempt * 1000;
+            console.warn(`CJ: ${endpoint} تجاوز الحد/خطأ مؤقت (HTTP ${response.status}) — إعادة المحاولة بعد ${backoff}ms`);
+            await sleep(backoff);
+            continue;
+        }
+        if (!response.ok) {
+            throw new CJApiError(`فشل طلب CJ: ${data.message || `HTTP ${response.status}`}`, data.code, response.status, endpoint);
+        }
+        return data;
     }
-    const response = await (0, node_fetch_1.default)(url, options);
-    const data = await response.json();
-    return data;
+    throw new CJApiError(`فشل طلب CJ بعد ${MAX_RETRIES} محاولات: ${endpoint}`, undefined, undefined, endpoint);
 }
 // ==================== Products ====================
 async function searchProducts(params) {
@@ -208,29 +346,68 @@ async function getCJBalance() {
 // ==================== Test Connection ====================
 async function testConnection(email, apiKey) {
     try {
-        console.log("Testing CJ connection with email:", email);
-        const tokens = await getNewAccessToken(email, apiKey);
-        if (tokens.accessToken) {
-            // حفظ التوكن في Firestore بعد النجاح
-            const db = admin.firestore();
-            await db.doc("settings/cjDropshipping").set({
-                email,
-                ...(apiKey && { apiKey }),
-                accessToken: tokens.accessToken,
-                refreshToken: tokens.refreshToken,
-                tokenExpiresAt: new Date(tokens.accessTokenExpiryDate),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            }, { merge: true });
-            console.log("CJ connection test SUCCESS - tokens saved to Firestore");
-            return { success: true, message: "تم الاتصال بنجاح مع CJ Dropshipping!" };
+        // إن لم يُرسل مفتاح، نختبر المحفوظ مسبقاً
+        let key = apiKey;
+        let mail = email;
+        if (!key) {
+            const saved = await readSettings();
+            key = saved.apiKey || "";
+            mail = mail || saved.email || "";
         }
-        console.log("CJ connection test FAILED - no access token in response");
-        return { success: false, message: "فشل الاتصال - لم يتم استلام توكن" };
+        if (!key) {
+            return { success: false, message: "مفتاح API مطلوب" };
+        }
+        const tokens = await getNewAccessToken(key, mail);
+        if (!tokens.accessToken) {
+            return { success: false, message: "فشل الاتصال - لم يتم استلام توكن" };
+        }
+        // حفظ الاعتمادات والتوكن بعد النجاح
+        await admin
+            .firestore()
+            .doc(SETTINGS_DOC)
+            .set({
+            ...(mail && { email: mail }),
+            apiKey: key,
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            tokenExpiresAt: new Date(tokens.accessTokenExpiryDate),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        cachedToken = {
+            value: tokens.accessToken,
+            expiresAt: new Date(tokens.accessTokenExpiryDate).getTime(),
+        };
+        console.log("CJ connection test SUCCESS - tokens saved");
+        return { success: true, message: "تم الاتصال بنجاح مع CJ Dropshipping!" };
     }
     catch (error) {
         const msg = error instanceof Error ? error.message : "خطأ غير متوقع";
         console.error("CJ connection test ERROR:", msg);
         return { success: false, message: msg };
+    }
+}
+/**
+ * تسجيل الخروج وإبطال التوكن الحالي لدى CJ.
+ * مفيد عند تغيير المفتاح أو تدويره.
+ */
+async function logout() {
+    try {
+        const token = cachedToken === null || cachedToken === void 0 ? void 0 : cachedToken.value;
+        if (!token)
+            return;
+        await schedule(() => (0, node_fetch_1.default)(`${CJ_BASE_URL}/authentication/logout`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "CJ-Access-Token": token,
+            },
+        }));
+    }
+    catch (error) {
+        console.warn("CJ logout error (متجاهَل):", error);
+    }
+    finally {
+        cachedToken = null;
     }
 }
 //# sourceMappingURL=cjClient.js.map

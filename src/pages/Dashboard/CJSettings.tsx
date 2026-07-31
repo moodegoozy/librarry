@@ -90,15 +90,19 @@ const CJSettings: React.FC = () => {
 
   // اختبار الاتصال
   const handleTestConnection = async () => {
-    if (!settings.email?.trim() || !settings.apiKey?.trim()) {
-      showToast("يجب إدخال البريد ومفتاح API أولاً", "error");
+    // التوثيق الرسمي لـ CJ يتطلب مفتاح API فقط — البريد اختياري
+    if (!settings.apiKey?.trim()) {
+      showToast("يجب إدخال مفتاح API أولاً", "error");
       return;
     }
 
     setTesting(true);
     setConnectionStatus("testing");
     try {
-      const result = await testCJConnection(settings.email, settings.apiKey);
+      const result = await testCJConnection(
+        settings.email || "",
+        settings.apiKey,
+      );
       if (result.success) {
         setConnectionStatus("connected");
         showToast("تم الاتصال بنجاح مع CJ Dropshipping! ✓");
@@ -183,12 +187,11 @@ const CJSettings: React.FC = () => {
             الاتصال بـ CJ Dropshipping
           </div>
           <p className="card-desc">
-            أدخل بريدك الإلكتروني ومفتاح API من لوحة تحكم CJ Dropshipping للربط
-            مع متجرك
+            أدخل مفتاح API من لوحة تحكم CJ Dropshipping للربط مع متجرك
           </p>
 
           <div className="form-group">
-            <label>البريد الإلكتروني لحساب CJ</label>
+            <label>البريد الإلكتروني لحساب CJ (اختياري)</label>
             <input
               type="email"
               value={settings.email || ""}
@@ -199,7 +202,8 @@ const CJSettings: React.FC = () => {
               dir="ltr"
             />
             <p className="form-hint">
-              البريد الإلكتروني المسجل به في CJ Dropshipping (مطلوب للاتصال)
+              لم يعد مطلوباً — واجهة CJ الرسمية تعتمد على مفتاح API وحده.
+              يُستخدم فقط كبديل للحسابات القديمة.
             </p>
           </div>
 
@@ -223,12 +227,7 @@ const CJSettings: React.FC = () => {
             <button
               className="btn-test"
               onClick={handleTestConnection}
-              disabled={
-                testing ||
-                !settings.email?.trim() ||
-                !settings.apiKey?.trim() ||
-                cooldown > 0
-              }
+              disabled={testing || !settings.apiKey?.trim() || cooldown > 0}
             >
               {testing ? (
                 <>
