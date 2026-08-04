@@ -1,0 +1,78 @@
+import fetch from "node-fetch";
+
+/**
+ * ترجمة تلقائية مجانية لأسماء المنتجات (إنجليزي → عربي).
+ *
+ * يستخدم MyMemory: خدمة مجانية بلا مفتاح API، فتعمل دون أي إعداد من
+ * صاحب المتجر. الجودة كافية لأسماء المنتجات القصيرة، وتُبقي الرموز
+ * التقنية كما هي (USB-C، S24، 256GB).
+ *
+ * للترجمة الأدق — خصوصاً للأوصاف الطويلة — تبقى الترجمة عبر Claude
+ * متاحة من الإعدادات (translateProducts).
+ */
+
+const ENDPOINT = "https://api.mymemory.translated.net/get";
+
+// حد الخدمة المجانية للطلب الواحد
+const MAX_CHARS = 500;
+
+/** هل النص إنجليزي أصلاً؟ لا نترجم ما هو عربي بالفعل */
+export function looksEnglish(text: string): boolean {
+  if (!text) return false;
+  // وجود أي حرف عربي يعني أنه مترجم مسبقاً
+  if (/[؀-ۿ]/.test(text)) return false;
+  // نطلب حرفين لاتينيين على الأقل حتى لا نترجم أرقاماً أو رموزاً
+  return /[A-Za-z]{2,}/.test(text);
+}
+
+/**
+ * ترجمة نص واحد. تُرجع null عند الفشل — لا نُفشل العملية الأصلية
+ * بسبب خدمة ترجمة خارجية.
+ */
+export async function translateToArabic(
+  text: string
+): Promise<string | null> {
+  const clean = (text || "").trim();
+  if (!clean || !looksEnglish(clean)) return null;
+
+  const source = clean.slice(0, MAX_CHARS);
+
+  try {
+    const url = `${ENDPOINT}?q=${encodeURIComponent(source)}&langpair=en|ar`;
+    const res = await fetch(url, { timeout: 12000 } as never);
+
+    if (!res.ok) {
+      console.warn(`Auto-translate: HTTP ${res.status}`);
+      return null;
+    }
+
+    const data = (await res.json()) as {
+      responseStatus?: number;
+      responseData?: { translatedText?: string; match?: number };
+      quotaFinished?: boolean;
+    };
+
+    if (data.quotaFinished) {
+      console.warn("Auto-translate: انتهت الحصة المجانية اليوم");
+      return null;
+    }
+
+    const out = (data.responseData?.translatedText || "").trim();
+
+    // الخدمة تُعيد النص كما هو أو رسالة خطأ عند التعذّر
+    if (!out || out.toUpperCase().includes("INVALID") || out === source) {
+      return null;
+    }
+
+    // نرفض ناتجاً بلا حرف عربي — يعني أن الترجمة لم تحدث فعلاً
+    if (!/[؀-ۿ]/.test(out)) return null;
+
+    return out;
+  } catch (error) {
+    console.warn(
+      "Auto-translate failed:",
+      error instanceof Error ? error.message : error
+    );
+    return null;
+  }
+}

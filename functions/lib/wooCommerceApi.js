@@ -73,6 +73,7 @@ exports.buildWooOrderPayload = buildWooOrderPayload;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const crypto_1 = require("crypto");
+const autoTranslate_1 = require("./autoTranslate");
 const KEYS_DOC = "settings/wooKeys";
 // ---------- Helpers ----------
 function sha256(s) {
@@ -908,7 +909,27 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
             // POST /products
             if (parts.length === 1 && method === "POST") {
                 const body = parseBody(req);
+                // نُسجّل مفاتيح الحمولة وقيم الاسم — مخازن قد يرسل الاسم العربي
+                // في حقل غير `name`، فبدون هذا نأخذ الحقل الخطأ ولا ندري
+                console.log("WC product create payload:", JSON.stringify({
+                    keys: Object.keys(body),
+                    name: body.name,
+                    slug: body.slug,
+                    translations: body.translations,
+                    meta_data: body.meta_data,
+                }).slice(0, 1500));
                 const data = wooToProduct(body);
+                // مخازن يدفع الاسم بالإنجليزية فقط (لا يرسل أي حقل عربي في
+                // الحمولة)، والمتجر عربي — فنترجمه عند الاستلام ونحفظ الأصل
+                // في nameEn. الفشل هنا يُبقي الاسم الإنجليزي ولا يمنع الإنشاء.
+                if (data.name && (0, autoTranslate_1.looksEnglish)(data.name)) {
+                    const arabic = await (0, autoTranslate_1.translateToArabic)(data.name);
+                    if (arabic) {
+                        data.nameEn = data.name;
+                        data.name = arabic;
+                        console.log(`WC auto-translated: ${data.nameEn} → ${arabic}`);
+                    }
+                }
                 const ref = await db.collection("products").add({
                     // قيم افتراضية صالحة: منتج بلا سعر أو مخزون يظهر للعميل
                     // «ليس رقماً» ويكسر السلة والحسابات
@@ -920,8 +941,6 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
                     category: "عام",
                     images: [],
                     featured: false,
-                    // أسماء مخازن تصل بالإنجليزية — نُعلّمها لتلتقطها الترجمة الذكية
-                    needsTranslation: true,
                     ...data,
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
