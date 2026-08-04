@@ -576,15 +576,31 @@ export async function deliverWooWebhook(
 ): Promise<void> {
   const db = admin.firestore();
 
-  const snap = await db
-    .collection("wooWebhooks")
-    .where("topic", "==", topic)
-    .get();
+  const all = await db.collection("wooWebhooks").get();
 
-  if (snap.empty) {
-    console.log(`WC webhook: لا مشتركين في ${topic}`);
+  // نطابق الموضوع بتساهل: بعض العملاء يسجّلون "order.created" وآخرون
+  // "orders.create" أو بحالة أحرف مختلفة
+  const wanted = topic.toLowerCase().replace(/s?\.(created?|create)$/, ".create");
+  const docs = all.docs.filter((d) => {
+    const t = String(d.data().topic || "")
+      .toLowerCase()
+      .replace(/s?\.(created?|create)$/, ".create");
+    return t === wanted;
+  });
+
+  if (docs.length === 0) {
+    console.log(
+      `WC webhook: لا مشتركين في ${topic}. المسجّل حالياً: ` +
+        (all.empty
+          ? "(لا شيء — أعد الربط من مخازن)"
+          : all.docs
+              .map((d) => `${d.data().topic} → ${d.data().deliveryUrl}`)
+              .join(" | "))
+    );
     return;
   }
+
+  const snap = { docs };
 
   const body = JSON.stringify(payload);
   const [resource, event] = topic.split(".");
