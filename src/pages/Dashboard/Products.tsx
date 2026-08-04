@@ -386,9 +386,12 @@ const Products: React.FC = () => {
     const ids = onlySelected ? [...selectedIds] : undefined;
     const count = onlySelected ? selectedIds.size : products.length;
 
-    if (!confirm(`سيتم ترجمة أسماء ${count} منتج إلى العربية.
+    if (!confirm(`سيتم ترجمة أسماء وأوصاف ${count} منتج إلى العربية.
 
-الأسماء العربية تُترك كما هي. هل تريد المتابعة؟`)) {
+ما هو عربي أصلاً يُترك كما هو.
+قد يستغرق دقائق للأوصاف الطويلة.
+
+هل تريد المتابعة؟`)) {
       return;
     }
 
@@ -396,6 +399,8 @@ const Products: React.FC = () => {
     try {
       const res = await translateNamesFree({ productIds: ids });
       const parts = [`تُرجم ${res.translated}`];
+      if (res.descriptionsTranslated)
+        parts.push(`وصف ${res.descriptionsTranslated}`);
       if (res.skipped) parts.push(`عربي أصلاً ${res.skipped}`);
       if (res.failed) parts.push(`تعذّر ${res.failed}`);
       alert(`من أصل ${res.total} منتج:

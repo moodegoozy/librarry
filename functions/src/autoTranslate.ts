@@ -76,3 +76,91 @@ export async function translateToArabic(
     return null;
   }
 }
+
+/** يزيل وسوم HTML — أوصاف المورّدين تأتي بها غالباً */
+export function stripHtml(html: string): string {
+  return (html || "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * تقسيم نص طويل إلى مقاطع تحت حد الخدمة، مع الحفاظ على حدود الجمل
+ * حتى لا تُقطع الجملة في منتصفها فتسوء الترجمة.
+ */
+function chunkText(text: string, max = MAX_CHARS): string[] {
+  const chunks: string[] = [];
+  // نقسّم على نهايات الجمل والأسطر أولاً
+  const parts = text.split(/(?<=[.!?؟।\n])\s+/);
+
+  let current = "";
+  for (const part of parts) {
+    if (part.length > max) {
+      // جملة أطول من الحد — نقسّمها على الفواصل ثم قسراً عند الضرورة
+      if (current) {
+        chunks.push(current.trim());
+        current = "";
+      }
+      let rest = part;
+      while (rest.length > max) {
+        const cut = rest.lastIndexOf(",", max) > 0 ? rest.lastIndexOf(",", max) + 1 : max;
+        chunks.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut);
+      }
+      current = rest;
+      continue;
+    }
+
+    if ((current + " " + part).trim().length > max) {
+      chunks.push(current.trim());
+      current = part;
+    } else {
+      current = current ? `${current} ${part}` : part;
+    }
+  }
+
+  if (current.trim()) chunks.push(current.trim());
+  return chunks.filter(Boolean);
+}
+
+/**
+ * ترجمة نص طويل (وصف منتج) عبر تقسيمه إلى مقاطع.
+ *
+ * نحدّ عدد المقاطع حتى لا نستنزف الحصة المجانية على وصف واحد؛ ما زاد
+ * يُقتطع. إن فشل أي مقطع نُبقي أصله الإنجليزي بدل فقدان المحتوى.
+ */
+export async function translateLongToArabic(
+  text: string,
+  maxChunks = 6
+): Promise<string | null> {
+  const plain = stripHtml(text);
+  if (!plain || !looksEnglish(plain)) return null;
+
+  const chunks = chunkText(plain).slice(0, maxChunks);
+  if (chunks.length === 0) return null;
+
+  const out: string[] = [];
+  let anyTranslated = false;
+
+  for (const chunk of chunks) {
+    const translated = await translateToArabic(chunk);
+    if (translated) {
+      out.push(translated);
+      anyTranslated = true;
+    } else {
+      out.push(chunk);
+    }
+  }
+
+  return anyTranslated ? out.join(" ") : null;
+}

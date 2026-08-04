@@ -72,11 +72,14 @@ export interface FreeTranslateResult {
   translated: number;
   skipped: number;
   failed: number;
+  descriptionsTranslated: number;
 }
 
 export async function translateNamesFree(params?: {
   productIds?: string[];
   limit?: number;
+  /** ترجمة الوصف أيضاً (افتراضياً مفعّل) */
+  withDescription?: boolean;
 }): Promise<FreeTranslateResult> {
   const fn = httpsCallable<typeof params, FreeTranslateResult>(
     functions,

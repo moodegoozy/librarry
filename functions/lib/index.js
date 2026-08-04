@@ -246,31 +246,50 @@ exports.translateProductNamesFree = functions
         const snap = await db.collection("products").limit(limit).get();
         docs = snap.docs;
     }
+    // الوصف اختياري — ترجمته أبطأ لأنها تستهلك عدة طلبات لكل منتج
+    const withDescription = (data === null || data === void 0 ? void 0 : data.withDescription) !== false;
     let translated = 0;
     let skipped = 0;
     let failed = 0;
+    let descriptionsTranslated = 0;
     for (const doc of docs) {
         const p = doc.data() || {};
         const name = String(p.name || "");
-        // عربي أصلاً — لا نلمسه
-        if (!autoTranslate.looksEnglish(name)) {
+        const description = String(p.description || "");
+        const nameNeeds = autoTranslate.looksEnglish(name);
+        const descNeeds = withDescription && autoTranslate.looksEnglish(description);
+        // كلاهما عربي أصلاً — لا نلمس المنتج
+        if (!nameNeeds && !descNeeds) {
             skipped++;
             continue;
         }
         try {
-            const arabic = await autoTranslate.translateToArabic(name);
-            if (!arabic) {
+            const update = {
+                translatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            };
+            if (nameNeeds) {
+                const arabicName = await autoTranslate.translateToArabic(name);
+                if (arabicName) {
+                    update.name = arabicName;
+                    // نحفظ الأصل حتى يبقى البحث بالإنجليزية ممكناً
+                    update.nameEn = p.nameEn || name;
+                }
+            }
+            if (descNeeds) {
+                const arabicDesc = await autoTranslate.translateLongToArabic(description);
+                if (arabicDesc) {
+                    update.description = arabicDesc;
+                    descriptionsTranslated++;
+                }
+            }
+            // لم تنجح أي ترجمة — لا نكتب شيئاً
+            if (!update.name && !update.description) {
                 failed++;
                 continue;
             }
-            await doc.ref.update({
-                name: arabic,
-                // نحفظ الأصل حتى يبقى البحث بالإنجليزية ممكناً
-                nameEn: p.nameEn || name,
-                needsTranslation: false,
-                translatedAt: admin.firestore.FieldValue.serverTimestamp(),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
+            update.needsTranslation = false;
+            await doc.ref.update(update);
             translated++;
         }
         catch (error) {
@@ -278,7 +297,13 @@ exports.translateProductNamesFree = functions
             failed++;
         }
     }
-    return { total: docs.length, translated, skipped, failed };
+    return {
+        total: docs.length,
+        translated,
+        skipped,
+        failed,
+        descriptionsTranslated,
+    };
 });
 // ==================== الترجمة الذكية لأسماء المنتجات ====================
 /**
