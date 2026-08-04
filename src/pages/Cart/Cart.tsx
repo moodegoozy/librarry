@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Trash2, Plus, Minus, ShoppingBag, ArrowRight } from "lucide-react";
 import { useStore } from "../../store/useStore";
 import { getSettings } from "../../services/firestore";
+import { calculateShipping, cartNeedsShipping } from "../../utils/shipping";
 import "./Cart.css";
 
 interface ShippingSettings {
@@ -66,11 +67,13 @@ const Cart: React.FC = () => {
   }
 
   const subtotal = getCartTotal();
-  const shipping =
-    shippingSettings.enableFreeShipping &&
-    subtotal >= shippingSettings.freeShippingThreshold
-      ? 0
-      : shippingSettings.defaultShippingCost;
+  const needsShipping = cartNeedsShipping(cart, categories);
+  const shipping = calculateShipping(
+    cart,
+    categories,
+    shippingSettings,
+    subtotal,
+  );
   const total = subtotal + shipping;
 
   return (
@@ -177,11 +180,15 @@ const Cart: React.FC = () => {
             <div className="summary-row">
               <span>الشحن</span>
               <span className={shipping === 0 ? "free" : ""}>
-                {shipping === 0 ? "مجاني" : formatPrice(shipping)}
+                {!needsShipping
+                  ? "لا يتطلب شحن"
+                  : shipping === 0
+                    ? "مجاني"
+                    : formatPrice(shipping)}
               </span>
             </div>
 
-            {shipping > 0 && shippingSettings.enableFreeShipping && (
+            {needsShipping && shipping > 0 && shippingSettings.enableFreeShipping && (
               <div className="free-shipping-notice">
                 أضف{" "}
                 {formatPrice(shippingSettings.freeShippingThreshold - subtotal)}{" "}

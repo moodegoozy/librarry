@@ -17,6 +17,7 @@ import {
   addOrder,
   getSettings,
 } from "../../services/firestore";
+import { calculateShipping, cartNeedsShipping } from "../../utils/shipping";
 import { createTamaraCheckout, authorizeTamaraOrder } from "../../services/tamara";
 import { createTabbyCheckout, captureTabbyPayment } from "../../services/tabby";
 import {
@@ -50,7 +51,7 @@ interface PaymentMethod {
 const Checkout: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { cart, user, clearCart, getCartTotal } = useStore();
+  const { cart, user, clearCart, getCartTotal, categories } = useStore();
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(1);
   const [orderPlaced, setOrderPlaced] = useState(false);
@@ -370,11 +371,13 @@ const Checkout: React.FC = () => {
   };
 
   const subtotal = getCartTotal();
-  const shipping =
-    shippingSettings.enableFreeShipping &&
-    subtotal >= shippingSettings.freeShippingThreshold
-      ? 0
-      : shippingSettings.defaultShippingCost;
+  const needsShipping = cartNeedsShipping(cart, categories);
+  const shipping = calculateShipping(
+    cart,
+    categories,
+    shippingSettings,
+    subtotal,
+  );
   const total = subtotal + shipping;
 
   const validateStep1 = () => {
@@ -1582,7 +1585,11 @@ const Checkout: React.FC = () => {
                   <div className="summary-row">
                     <span>الشحن</span>
                     <span className={shipping === 0 ? "free" : ""}>
-                      {shipping === 0 ? "مجاني" : formatPrice(shipping)}
+                      {!needsShipping
+                        ? "لا يتطلب شحن"
+                        : shipping === 0
+                          ? "مجاني"
+                          : formatPrice(shipping)}
                     </span>
                   </div>
                   <div className="summary-row total">
@@ -1593,7 +1600,9 @@ const Checkout: React.FC = () => {
                 <div className="shipping-info">
                   <Truck size={18} />
                   <span>
-                    التوصيل خلال {shippingSettings.estimatedDays} أيام عمل
+                    {needsShipping
+                      ? `التوصيل خلال ${shippingSettings.estimatedDays} أيام عمل`
+                      : "منتجات رقمية — تصلك فوراً بلا شحن"}
                   </span>
                 </div>
               </div>

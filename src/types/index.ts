@@ -150,6 +150,8 @@ export interface Category {
   image?: string;
   subcategories?: Subcategory[];
   order: number;
+  /** تصنيف رقمي لا يُشحن (بطاقات الشحن مثلاً) — يُلغى الشحن إذا كانت السلة منه بالكامل */
+  noShipping?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }

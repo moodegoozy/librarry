@@ -44,6 +44,7 @@ interface CategoryUI {
   productsCount: number;
   subcategories: { id: string; name: string; productsCount: number }[];
   order: number;
+  noShipping?: boolean;
 }
 
 const Categories: React.FC = () => {
@@ -60,6 +61,7 @@ const Categories: React.FC = () => {
     name: "",
     nameEn: "",
     icon: "",
+    noShipping: false,
   });
   const [showSubModal, setShowSubModal] = useState(false);
   const [subParentId, setSubParentId] = useState<string | null>(null);
@@ -80,6 +82,7 @@ const Categories: React.FC = () => {
           name: c.name,
           nameEn: c.nameEn || "",
           icon: c.icon || "Package",
+          noShipping: c.noShipping === true,
           productsCount: currentProducts.filter((p) => p.category === c.id)
             .length,
           subcategories: (c.subcategories || []).map((sub) => ({
@@ -114,10 +117,11 @@ const Categories: React.FC = () => {
         name: category.name,
         nameEn: category.nameEn,
         icon: category.icon,
+        noShipping: category.noShipping === true,
       });
     } else {
       setEditingCategory(null);
-      setFormData({ name: "", nameEn: "", icon: "Package" });
+      setFormData({ name: "", nameEn: "", icon: "Package", noShipping: false });
     }
     setShowModal(true);
   };
@@ -132,6 +136,7 @@ const Categories: React.FC = () => {
           name: formData.name,
           nameEn: formData.nameEn,
           icon: formData.icon,
+          noShipping: formData.noShipping,
           updatedAt: new Date(),
         });
       } else {
@@ -139,6 +144,7 @@ const Categories: React.FC = () => {
           name: formData.name,
           nameEn: formData.nameEn,
           icon: formData.icon,
+          noShipping: formData.noShipping,
           image: "",
           order: categories.length,
           createdAt: new Date(),
@@ -428,6 +434,31 @@ const Categories: React.FC = () => {
                     <option value="Watch">⌚ ساعات</option>
                     <option value="Package">📦 أخرى</option>
                   </select>
+                </div>
+                <div className="form-group">
+                  <label
+                    className="form-label"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={formData.noShipping}
+                      onChange={(e) =>
+                        setFormData({ ...formData, noShipping: e.target.checked })
+                      }
+                      style={{ width: "18px", height: "18px", cursor: "pointer" }}
+                    />
+                    تصنيف رقمي — بلا شحن
+                  </label>
+                  <small style={{ color: "var(--gray)", display: "block", marginTop: "4px" }}>
+                    يُلغى الشحن إذا كانت السلة كلها من تصنيفات رقمية. السلة
+                    المختلطة يبقى فيها الشحن.
+                  </small>
                 </div>
               </div>
               <div className="modal-footer">
