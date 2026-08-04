@@ -538,6 +538,81 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
     }
 
     // ===== Products =====
+    // فهرس الواجهة — عملاء ووكومرس يطلبونه للتحقق من صلاحية الرابط
+    if (parts.length === 0 && method === "GET") {
+      sendJson(res, 200, {
+        namespace: "wc/v3",
+        routes: {
+          "/wc/v3": {},
+          "/wc/v3/products": {},
+          "/wc/v3/products/categories": {},
+          "/wc/v3/products/attributes": {},
+          "/wc/v3/orders": {},
+          "/wc/v3/webhooks": {},
+          "/wc/v3/system_status": {},
+        },
+      });
+      return;
+    }
+
+    /**
+     * الخصائص (attributes) والويبهوكس.
+     *
+     * مخازن يطلبهما أثناء الربط قبل مزامنة المنتجات؛ وردّ 404 كان يوقف
+     * العملية فتبقى المنتجات «غير مرتبطة». متجرنا لا يملك خصائص عامة
+     * (الخيارات محفوظة داخل كل منتج)، ولا يحتاج ويبهوكس لأن الطلبات
+     * تُرسل للمورّد من طرفنا — فنردّ استجابات صحيحة وفارغة بدل الخطأ.
+     */
+    if (parts[0] === "products" && parts[1] === "attributes") {
+      if (method === "GET") {
+        res.set("X-WP-Total", "0");
+        res.set("X-WP-TotalPages", "1");
+        sendJson(res, 200, parts.length === 2 ? [] : {});
+        return;
+      }
+      if (method === "POST") {
+        const body = parseBody(req);
+        // نقبل الإنشاء شكلياً دون تخزين — لا نملك خصائص عامة
+        sendJson(res, 201, {
+          id: Date.now(),
+          name: String(body.name || "attribute"),
+          slug: String(body.slug || body.name || "attribute"),
+          type: "select",
+          order_by: "menu_order",
+          has_archives: false,
+        });
+        return;
+      }
+      if (method === "PUT" || method === "PATCH" || method === "DELETE") {
+        sendJson(res, 200, { id: Number(parts[2]) || 0, deleted: true });
+        return;
+      }
+    }
+
+    if (parts[0] === "webhooks") {
+      if (method === "GET") {
+        res.set("X-WP-Total", "0");
+        res.set("X-WP-TotalPages", "1");
+        sendJson(res, 200, parts.length === 1 ? [] : {});
+        return;
+      }
+      if (method === "POST") {
+        const body = parseBody(req);
+        sendJson(res, 201, {
+          id: Date.now(),
+          name: String(body.name || "webhook"),
+          status: "active",
+          topic: String(body.topic || ""),
+          delivery_url: String(body.delivery_url || ""),
+        });
+        return;
+      }
+      if (method === "PUT" || method === "PATCH" || method === "DELETE") {
+        sendJson(res, 200, { id: Number(parts[1]) || 0, deleted: true });
+        return;
+      }
+    }
+
     if (parts[0] === "products") {
       // /products/categories
       if (parts[1] === "categories") {
@@ -627,16 +702,21 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
         const search = ((req.query.search as string) || "").toLowerCase();
         const sku = (req.query.sku as string) || "";
 
-        let q: FirebaseFirestore.Query = db.collection("products");
-        if (sku) q = q.where("sku", "==", sku);
-
         // نقرأ المجموعة ثم نرشّح ونُقسّم صفحات — يضمن أن X-WP-Total
         // و X-WP-TotalPages صحيحة، وأن الصفحات بعد الأخيرة تعود فارغة
         // فيتوقف العميل عن الطلب (وإلا دار بلا نهاية).
-        const snap = await q.get();
+        const snap = await db.collection("products").get();
         let all = snap.docs.map((d) =>
           productToWoo(d.id, d.data() as FirestoreProduct, categoryMap)
         );
+
+        // البحث بالـ SKU يطابق ما نُعلنه فعلاً: المنتج بلا حقل sku يُعلن
+        // معرّف المستند كـ SKU، فلا بد أن يجده البحث بذلك المعرّف —
+        // وإلا رأت المنصات الخارجية منتجاً لا تستطيع ربطه أبداً.
+        if (sku) {
+          const wanted = sku.trim().toLowerCase();
+          all = all.filter((p) => (p.sku || "").toLowerCase() === wanted);
+        }
         if (search) {
           all = all.filter(
             (p) =>
