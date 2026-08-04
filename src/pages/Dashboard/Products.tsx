@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Palette,
   Tag,
+  Languages,
 } from "lucide-react";
 import { useStore } from "../../store/useStore";
 import {
@@ -23,6 +24,7 @@ import {
   deleteProduct as deleteProductFromFirestore,
 } from "../../services/firestore";
 import { uploadImages } from "../../services/storage";
+import { translateNamesFree } from "../../services/translate";
 import { scrapeProductByUrl, convertToProductVariants } from "../../services/scraperService";
 import type { Product, ProductVariantType, ProductVariant } from "../../types";
 import "./Products.css";
@@ -64,6 +66,7 @@ const Products: React.FC = () => {
   const importFileRef = useRef<HTMLInputElement>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [translating, setTranslating] = useState(false);
   const [productUrl, setProductUrl] = useState("");
   const [urlLoading, setUrlLoading] = useState(false);
   const [showUrlModal, setShowUrlModal] = useState(false);
@@ -375,6 +378,37 @@ const Products: React.FC = () => {
     if (importFileRef.current) importFileRef.current.value = "";
   };
 
+  /**
+   * ترجمة أسماء المنتجات إلى العربية (مجاناً، بلا مفتاح API).
+   * بلا تحديد = الكل. الأسماء العربية أصلاً تُترك كما هي.
+   */
+  const handleTranslate = async (onlySelected: boolean) => {
+    const ids = onlySelected ? [...selectedIds] : undefined;
+    const count = onlySelected ? selectedIds.size : products.length;
+
+    if (!confirm(`سيتم ترجمة أسماء ${count} منتج إلى العربية.
+
+الأسماء العربية تُترك كما هي. هل تريد المتابعة؟`)) {
+      return;
+    }
+
+    setTranslating(true);
+    try {
+      const res = await translateNamesFree({ productIds: ids });
+      const parts = [`تُرجم ${res.translated}`];
+      if (res.skipped) parts.push(`عربي أصلاً ${res.skipped}`);
+      if (res.failed) parts.push(`تعذّر ${res.failed}`);
+      alert(`من أصل ${res.total} منتج:
+${parts.join(" • ")}`);
+      setSelectedIds(new Set());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "خطأ غير معروف";
+      alert(`فشلت الترجمة: ${msg}`);
+    } finally {
+      setTranslating(false);
+    }
+  };
+
   // حذف المنتجات المحددة
   const handleBulkDelete = async () => {
     if (selectedIds.size === 0) return;
@@ -583,6 +617,21 @@ const Products: React.FC = () => {
           <button className="btn btn-outline" onClick={handleExportProducts}>
             <Download size={18} />
             تصدير
+          </button>
+          <button
+            className="btn btn-outline"
+            onClick={() => handleTranslate(selectedIds.size > 0)}
+            disabled={translating || products.length === 0}
+            title="يترجم الأسماء الإنجليزية فقط؛ العربية تبقى كما هي"
+          >
+            {translating ? (
+              <Loader size={18} className="spinner" />
+            ) : (
+              <Languages size={18} />
+            )}
+            {selectedIds.size > 0
+              ? `ترجمة المحدّد (${selectedIds.size})`
+              : "ترجمة الكل"}
           </button>
           {selectedIds.size > 0 && (
             <button

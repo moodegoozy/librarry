@@ -5,6 +5,7 @@ import * as yakkyofy from "./yakkyofyClient";
 import * as paypal from "./paypalClient";
 import * as tamara from "./tamaraClient";
 import * as translate from "./translateClient";
+import * as autoTranslate from "./autoTranslate";
 import { scrapeAmazonProduct, scrapeAmazonWithApi } from "./amazonScraper";
 import { sendOrderConfirmationEmail, sendOrderStatusUpdateEmail } from "./emailService";
 import { randomBytes, createHash } from "crypto";
@@ -204,6 +205,75 @@ function formatPhoneForCJ(raw: string): string {
   // صيغة غير متوقعة — نُعيد الأرقام كما هي ويُبلّغ CJ بالخطأ بوضوح
   return digits;
 }
+
+/**
+ * ترجمة أسماء المنتجات إلى العربية — مجاناً وبلا مفتاح API.
+ *
+ * تُستدعى يدوياً من لوحة المنتجات: إما لمنتجات محدّدة أو للكل. لا تعمل
+ * عند السحب تلقائياً — بعض منتجات المورّدين تصل عربية أصلاً، والقرار
+ * لصاحب المتجر. الأسماء التي تحوي حروفاً عربية تُترك كما هي.
+ */
+export const translateProductNamesFree = functions
+  .runWith({ timeoutSeconds: 540, memory: "512MB" })
+  .https.onCall(async (data, context) => {
+    await verifyAdmin(context.auth ?? undefined);
+
+    const db = admin.firestore();
+    const explicitIds: string[] = Array.isArray(data?.productIds)
+      ? data.productIds.filter((p: unknown): p is string => typeof p === "string")
+      : [];
+    const limit = Math.min(Number(data?.limit) || 100, 300);
+
+    let docs: FirebaseFirestore.DocumentSnapshot[] = [];
+
+    if (explicitIds.length > 0) {
+      docs = await db.getAll(
+        ...explicitIds.map((id) => db.doc(`products/${id}`))
+      );
+      docs = docs.filter((d) => d.exists);
+    } else {
+      const snap = await db.collection("products").limit(limit).get();
+      docs = snap.docs;
+    }
+
+    let translated = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (const doc of docs) {
+      const p = doc.data() || {};
+      const name = String(p.name || "");
+
+      // عربي أصلاً — لا نلمسه
+      if (!autoTranslate.looksEnglish(name)) {
+        skipped++;
+        continue;
+      }
+
+      try {
+        const arabic = await autoTranslate.translateToArabic(name);
+        if (!arabic) {
+          failed++;
+          continue;
+        }
+
+        await doc.ref.update({
+          name: arabic,
+          // نحفظ الأصل حتى يبقى البحث بالإنجليزية ممكناً
+          nameEn: p.nameEn || name,
+          needsTranslation: false,
+          translatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        translated++;
+      } catch (error) {
+        console.error(`Free translate failed for ${doc.id}:`, error);
+        failed++;
+      }
+    }
+
+    return { total: docs.length, translated, skipped, failed };
+  });
 
 // ==================== الترجمة الذكية لأسماء المنتجات ====================
 

@@ -35,7 +35,6 @@
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
-import { translateToArabic, looksEnglish } from "./autoTranslate";
 
 const KEYS_DOC = "settings/wooKeys";
 
@@ -1026,18 +1025,6 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
         );
         const data = wooToProduct(body);
 
-        // مخازن يدفع الاسم بالإنجليزية فقط (لا يرسل أي حقل عربي في
-        // الحمولة)، والمتجر عربي — فنترجمه عند الاستلام ونحفظ الأصل
-        // في nameEn. الفشل هنا يُبقي الاسم الإنجليزي ولا يمنع الإنشاء.
-        if (data.name && looksEnglish(data.name)) {
-          const arabic = await translateToArabic(data.name);
-          if (arabic) {
-            data.nameEn = data.name;
-            data.name = arabic;
-            console.log(`WC auto-translated: ${data.nameEn} → ${arabic}`);
-          }
-        }
-
         const ref = await db.collection("products").add({
           // قيم افتراضية صالحة: منتج بلا سعر أو مخزون يظهر للعميل
           // «ليس رقماً» ويكسر السلة والحسابات
@@ -1087,6 +1074,7 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
         if (method === "PUT" || method === "PATCH") {
           const body = parseBody(req);
           const data = wooToProduct(body);
+
           await ref.update({
             ...data,
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),

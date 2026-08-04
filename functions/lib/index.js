@@ -33,8 +33,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjHideUnshippableProducts = exports.cjCheckShipping = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
-exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetPublicKey = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = void 0;
+exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjHideUnshippableProducts = exports.cjCheckShipping = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.translateProductNamesFree = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
+exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetPublicKey = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = void 0;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const cj = __importStar(require("./cjClient"));
@@ -42,6 +42,7 @@ const yakkyofy = __importStar(require("./yakkyofyClient"));
 const paypal = __importStar(require("./paypalClient"));
 const tamara = __importStar(require("./tamaraClient"));
 const translate = __importStar(require("./translateClient"));
+const autoTranslate = __importStar(require("./autoTranslate"));
 const amazonScraper_1 = require("./amazonScraper");
 const emailService_1 = require("./emailService");
 const crypto_1 = require("crypto");
@@ -219,6 +220,66 @@ function formatPhoneForCJ(raw) {
     // صيغة غير متوقعة — نُعيد الأرقام كما هي ويُبلّغ CJ بالخطأ بوضوح
     return digits;
 }
+/**
+ * ترجمة أسماء المنتجات إلى العربية — مجاناً وبلا مفتاح API.
+ *
+ * تُستدعى يدوياً من لوحة المنتجات: إما لمنتجات محدّدة أو للكل. لا تعمل
+ * عند السحب تلقائياً — بعض منتجات المورّدين تصل عربية أصلاً، والقرار
+ * لصاحب المتجر. الأسماء التي تحوي حروفاً عربية تُترك كما هي.
+ */
+exports.translateProductNamesFree = functions
+    .runWith({ timeoutSeconds: 540, memory: "512MB" })
+    .https.onCall(async (data, context) => {
+    var _a;
+    await verifyAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
+    const db = admin.firestore();
+    const explicitIds = Array.isArray(data === null || data === void 0 ? void 0 : data.productIds)
+        ? data.productIds.filter((p) => typeof p === "string")
+        : [];
+    const limit = Math.min(Number(data === null || data === void 0 ? void 0 : data.limit) || 100, 300);
+    let docs = [];
+    if (explicitIds.length > 0) {
+        docs = await db.getAll(...explicitIds.map((id) => db.doc(`products/${id}`)));
+        docs = docs.filter((d) => d.exists);
+    }
+    else {
+        const snap = await db.collection("products").limit(limit).get();
+        docs = snap.docs;
+    }
+    let translated = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const doc of docs) {
+        const p = doc.data() || {};
+        const name = String(p.name || "");
+        // عربي أصلاً — لا نلمسه
+        if (!autoTranslate.looksEnglish(name)) {
+            skipped++;
+            continue;
+        }
+        try {
+            const arabic = await autoTranslate.translateToArabic(name);
+            if (!arabic) {
+                failed++;
+                continue;
+            }
+            await doc.ref.update({
+                name: arabic,
+                // نحفظ الأصل حتى يبقى البحث بالإنجليزية ممكناً
+                nameEn: p.nameEn || name,
+                needsTranslation: false,
+                translatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            translated++;
+        }
+        catch (error) {
+            console.error(`Free translate failed for ${doc.id}:`, error);
+            failed++;
+        }
+    }
+    return { total: docs.length, translated, skipped, failed };
+});
 // ==================== الترجمة الذكية لأسماء المنتجات ====================
 /**
  * ترجمة أسماء المنتجات المستوردة إلى العربية.

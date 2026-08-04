@@ -62,3 +62,26 @@ export async function testTranslateConnection(
   const result = await fn({ apiKey });
   return result.data as { success: boolean; message: string };
 }
+
+/**
+ * ترجمة أسماء المنتجات مجاناً (بلا مفتاح API).
+ * مرّر معرّفات لترجمة المحدّد، أو اتركها فارغة لترجمة الكل.
+ */
+export interface FreeTranslateResult {
+  total: number;
+  translated: number;
+  skipped: number;
+  failed: number;
+}
+
+export async function translateNamesFree(params?: {
+  productIds?: string[];
+  limit?: number;
+}): Promise<FreeTranslateResult> {
+  const fn = httpsCallable<typeof params, FreeTranslateResult>(
+    functions,
+    "translateProductNamesFree",
+  );
+  const result = await fn(params || {});
+  return result.data;
+}
