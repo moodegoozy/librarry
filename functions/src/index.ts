@@ -14,6 +14,10 @@ admin.initializeApp();
 // ==================== WooCommerce-compatible REST API (m5azn) ====================
 // Re-export the public HTTP function for m5azn / WooCommerce REST clients
 export { wcApi } from "./wooCommerceApi";
+import {
+  deliverWooWebhook,
+  buildWooOrderPayload,
+} from "./wooCommerceApi";
 
 // توليد مفاتيح WooCommerce لمخازن
 export const wooGenerateKeys = functions.https.onCall(
@@ -1266,6 +1270,16 @@ export const onOrderCreated = functions.firestore
       }
     } catch (emailError) {
       console.error(`Error sending confirmation email for ${orderId}:`, emailError);
+    }
+
+    // ===== إخطار مخازن بالطلب الجديد =====
+    // مخازن يسجّل ويبهوك ولا يسحب الطلبات، فبدون هذا الإشعار لا يصله
+    // الطلب إطلاقاً. الفشل هنا لا يُفشل الطلب — يُسجَّل فقط.
+    try {
+      const wooPayload = await buildWooOrderPayload(orderId, order);
+      await deliverWooWebhook("order.created", wooPayload);
+    } catch (error) {
+      console.error(`فشل إخطار مخازن بالطلب ${orderId}:`, error);
     }
 
     // ===== 2. التحقق من إعدادات CJ وإرسال الطلب تلقائياً =====

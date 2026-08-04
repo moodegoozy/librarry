@@ -34,7 +34,7 @@
  */
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
-import { createHash, timingSafeEqual } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 
 const KEYS_DOC = "settings/wooKeys";
 
@@ -549,6 +549,97 @@ function orderToWoo(
   };
 }
 
+function webhookToWoo(id: string, d: FirebaseFirestore.DocumentData = {}) {
+  return {
+    id: stableIntId(id),
+    name: d.name || "webhook",
+    status: d.status || "active",
+    topic: d.topic || "",
+    resource: String(d.topic || "").split(".")[0] || "",
+    event: String(d.topic || "").split(".")[1] || "",
+    delivery_url: d.deliveryUrl || "",
+    date_created: toIsoString(d.createdAt),
+    date_modified: toIsoString(d.createdAt),
+  };
+}
+
+/**
+ * إطلاق ويبهوك ووكومرس للمشتركين في موضوع معيّن.
+ *
+ * يُستخدم لإخطار مخازن بالطلب الجديد فور إنشائه. التوقيع بنفس صيغة
+ * ووكومرس (HMAC-SHA256 بالمفتاح السري، مُرمّز Base64) حتى يقبله الطرف
+ * الآخر. الأخطاء تُسجَّل ولا تُرمى — فشل الإخطار يجب ألا يُفشل الطلب.
+ */
+export async function deliverWooWebhook(
+  topic: string,
+  payload: unknown
+): Promise<void> {
+  const db = admin.firestore();
+
+  const snap = await db
+    .collection("wooWebhooks")
+    .where("topic", "==", topic)
+    .get();
+
+  if (snap.empty) {
+    console.log(`WC webhook: لا مشتركين في ${topic}`);
+    return;
+  }
+
+  const body = JSON.stringify(payload);
+  const [resource, event] = topic.split(".");
+
+  await Promise.all(
+    snap.docs.map(async (doc) => {
+      const d = doc.data();
+      if (d.status && d.status !== "active") return;
+      if (!d.deliveryUrl) return;
+
+      const signature = createHmac("sha256", String(d.secret || ""))
+        .update(body)
+        .digest("base64");
+
+      try {
+        const resp = await fetch(String(d.deliveryUrl), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "WooCommerce/8.0 Hookshot (WordPress/6.4)",
+            "X-WC-Webhook-Source": "https://jaboore.com/",
+            "X-WC-Webhook-Topic": topic,
+            "X-WC-Webhook-Resource": resource || "",
+            "X-WC-Webhook-Event": event || "",
+            "X-WC-Webhook-Signature": signature,
+            "X-WC-Webhook-ID": String(stableIntId(doc.id)),
+            "X-WC-Webhook-Delivery-ID": String(Date.now()),
+          },
+          body,
+        });
+
+        console.log(
+          `WC webhook ${topic} → ${d.deliveryUrl}: HTTP ${resp.status}`
+        );
+      } catch (error) {
+        console.error(
+          `WC webhook ${topic} → ${d.deliveryUrl} فشل:`,
+          error instanceof Error ? error.message : error
+        );
+      }
+    })
+  );
+}
+
+/** يبني حمولة الطلب بصيغة ووكومرس — للاستخدام من مُشغّل إنشاء الطلب */
+export async function buildWooOrderPayload(
+  orderId: string,
+  order: Record<string, unknown>
+): Promise<unknown> {
+  const db = admin.firestore();
+  const o = order as FirestoreOrder;
+  const skuMap = await buildSkuMap(db, [o]);
+  return orderToWoo(orderId, o, skuMap);
+}
+
 // ---------- Main handler ----------
 export const wcApi = functions.https.onRequest(async (req, res) => {
   // سجل موجز لكل طلب — ضروري لتشخيص تكاملات خارجية (مخازن) عند تكرار الطلبات
@@ -674,27 +765,108 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
       }
     }
 
+    /**
+     * الويبهوكس — كيف تصل الطلبات إلى مخازن.
+     *
+     * مخازن لا يسحب الطلبات دورياً، بل يسجّل ويبهوك ليصله إشعار فور
+     * إنشاء الطلب. لذلك يجب حفظ التسجيل فعلياً هنا، وإطلاقه من مُشغّل
+     * إنشاء الطلب (onOrderCreated) — الردّ الصوري يجعل الطرف الآخر
+     * يظن أنه مشترك بينما لا يصله شيء.
+     */
     if (parts[0] === "webhooks") {
+      const col = db.collection("wooWebhooks");
+
       if (method === "GET") {
-        res.set("X-WP-Total", "0");
-        res.set("X-WP-TotalPages", "1");
-        sendJson(res, 200, parts.length === 1 ? [] : {});
+        if (parts.length === 1) {
+          const snap = await col.get();
+          const list = snap.docs.map((d) => webhookToWoo(d.id, d.data()));
+          res.set("X-WP-Total", String(list.length));
+          res.set("X-WP-TotalPages", "1");
+          sendJson(res, 200, list);
+          return;
+        }
+        const id = await resolveDocId(db, "wooWebhooks", parts[1]);
+        const doc = id ? await col.doc(id).get() : null;
+        if (!doc?.exists) {
+          sendJson(res, 404, {
+            code: "woocommerce_rest_webhook_invalid_id",
+            message: "Invalid webhook ID.",
+            data: { status: 404 },
+          });
+          return;
+        }
+        sendJson(res, 200, webhookToWoo(doc.id, doc.data()));
         return;
       }
-      if (method === "POST") {
+
+      if (method === "POST" && parts.length === 1) {
         const body = parseBody(req);
-        sendJson(res, 201, {
-          id: Date.now(),
+        const deliveryUrl = String(body.delivery_url || "");
+
+        if (!deliveryUrl) {
+          sendJson(res, 400, {
+            code: "woocommerce_rest_webhook_invalid_delivery_url",
+            message: "Delivery URL is required.",
+            data: { status: 400 },
+          });
+          return;
+        }
+
+        const record = {
           name: String(body.name || "webhook"),
-          status: "active",
           topic: String(body.topic || ""),
-          delivery_url: String(body.delivery_url || ""),
-        });
+          deliveryUrl,
+          secret: String(body.secret || ""),
+          status: String(body.status || "active"),
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        };
+
+        // نفس الموضوع والوجهة = نفس الاشتراك؛ نُحدّثه بدل تكديس نسخ
+        const existing = await col
+          .where("topic", "==", record.topic)
+          .where("deliveryUrl", "==", deliveryUrl)
+          .limit(1)
+          .get();
+
+        const ref = existing.empty ? col.doc() : existing.docs[0].ref;
+        await ref.set(record, { merge: true });
+        const saved = await ref.get();
+
+        console.log(`WC webhook registered: ${record.topic} → ${deliveryUrl}`);
+        sendJson(res, 201, webhookToWoo(ref.id, saved.data()));
         return;
       }
-      if (method === "PUT" || method === "PATCH" || method === "DELETE") {
-        sendJson(res, 200, { id: Number(parts[1]) || 0, deleted: true });
-        return;
+
+      if (parts.length === 2) {
+        const id = await resolveDocId(db, "wooWebhooks", parts[1]);
+        if (!id) {
+          sendJson(res, 404, {
+            code: "woocommerce_rest_webhook_invalid_id",
+            message: "Invalid webhook ID.",
+            data: { status: 404 },
+          });
+          return;
+        }
+        if (method === "PUT" || method === "PATCH") {
+          const body = parseBody(req);
+          const update: Record<string, unknown> = {};
+          if (body.status != null) update.status = String(body.status);
+          if (body.delivery_url != null) {
+            update.deliveryUrl = String(body.delivery_url);
+          }
+          if (body.topic != null) update.topic = String(body.topic);
+          await col.doc(id).set(update, { merge: true });
+          const fresh = await col.doc(id).get();
+          sendJson(res, 200, webhookToWoo(id, fresh.data()));
+          return;
+        }
+        if (method === "DELETE") {
+          const doc = await col.doc(id).get();
+          const payload = webhookToWoo(id, doc.data());
+          await col.doc(id).delete();
+          sendJson(res, 200, payload);
+          return;
+        }
       }
     }
 
