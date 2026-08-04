@@ -141,6 +141,7 @@ const M5aznSettings = lazyWithRetry(
 
 // Hooks
 import useScrollReveal from "./hooks/useScrollReveal";
+import useRoutePrefetch from "./hooks/useRoutePrefetch";
 
 // Styles
 import "./styles/globals.css";
@@ -190,6 +191,9 @@ const App: React.FC = () => {
 
   // محرّك الظهور التدريجي عند التمرير (يعمل لكل الصفحات تلقائياً)
   useScrollReveal();
+
+  // تحميل صفحة الرابط مسبقاً عند مرور المؤشر عليه — يجعل التنقّل فورياً
+  useRoutePrefetch();
 
   // الاشتراك المركزي في المنتجات والتصنيفات
   useEffect(() => {

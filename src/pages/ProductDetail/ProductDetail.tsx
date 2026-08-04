@@ -251,6 +251,10 @@ const ProductDetail: React.FC = () => {
               <img
                 src={displayImages[selectedImage] || "/placeholder.jpg"}
                 alt={product.name}
+                // الصورة الرئيسية هي أكبر عنصر مرئي — نُحمّلها فوراً
+                // بأولوية عالية بدل تأجيلها
+                fetchPriority="high"
+                decoding="async"
               />
             </div>
             {displayImages.length > 1 && (
@@ -261,7 +265,12 @@ const ProductDetail: React.FC = () => {
                     className={`thumbnail ${idx === selectedImage ? "active" : ""}`}
                     onClick={() => setSelectedImage(idx)}
                   >
-                    <img src={img} alt={`${product.name} ${idx + 1}`} />
+                    <img
+                      src={img}
+                      alt={`${product.name} ${idx + 1}`}
+                      loading="lazy"
+                      decoding="async"
+                    />
                   </button>
                 ))}
               </div>
@@ -359,7 +368,13 @@ const ProductDetail: React.FC = () => {
                               title={option.value}
                             >
                               {isColorType && option.image ? (
-                                <img src={option.image} alt={option.value} className="color-swatch" />
+                                <img
+                                  src={option.image}
+                                  alt={option.value}
+                                  className="color-swatch"
+                                  loading="lazy"
+                                  decoding="async"
+                                />
                               ) : (
                                 <span className="option-text">{option.value}</span>
                               )}
