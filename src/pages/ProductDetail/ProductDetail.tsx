@@ -19,6 +19,9 @@ import {
   Zap,
 } from "lucide-react";
 import { useStore } from "../../store/useStore";
+import { getProductById, getProductsPage } from "../../services/firestore";
+import { resolveCategory } from "../../utils/shipping";
+import type { Product } from "../../types";
 import ProductCard from "../../components/ProductCard/ProductCard";
 import BuyNowModal from "../../components/BuyNowModal/BuyNowModal";
 import "./ProductDetail.css";
@@ -42,7 +45,7 @@ const cleanDescription = (desc: string): string => {
 
 const ProductDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { products, addToCart, toggleWishlist, isInWishlist, categories, productsLoaded } =
+  const { products, addToCart, toggleWishlist, isInWishlist, categories } =
     useStore();
   const [selectedImage, setSelectedImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
@@ -53,11 +56,79 @@ const ProductDetail: React.FC = () => {
   const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>({});
   const [showBuyNow, setShowBuyNow] = useState(false);
 
-  const product = products.find((p) => p.id === id);
+  // نقرأ مستنداً واحداً بدل الكتالوج كله. وإن كان المنتج محمّلاً مسبقاً
+  // (قادمين من صفحة قائمة) نعرضه فوراً بلا انتظار ثم نُحدّثه من الخادم.
+  const cached = useMemo(
+    () => products.find((p) => p.id === id) ?? null,
+    [products, id],
+  );
+  const [fetched, setFetched] = useState<Product | null>(null);
+  const [fetchDone, setFetchDone] = useState(false);
+  const [relatedProducts, setRelatedProducts] = useState<Product[]>([]);
+
+  // إعادة الضبط عند تغيّر المنتج أثناء العرض — النمط الذي توصي به React
+  // بدل مزامنتها في تأثير (الذي يسبب دورة عرض إضافية)
+  const [trackedId, setTrackedId] = useState(id);
+  if (trackedId !== id) {
+    setTrackedId(id);
+    setFetched(null);
+    setFetchDone(false);
+    setRelatedProducts([]);
+  }
+
+  const product = fetched ?? (fetchDone ? null : cached);
+  const loadingProduct = !fetchDone && !cached;
+
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+
+    getProductById(id)
+      .then((fresh) => {
+        if (!cancelled) setFetched(fresh);
+      })
+      .catch((error) => {
+        console.error("Error loading product:", error);
+      })
+      .finally(() => {
+        if (!cancelled) setFetchDone(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
   const categoryName = product
-    ? categories.find((c) => c.id === product.category)?.name ||
-      product.category
+    ? resolveCategory(product.category, categories)?.name || product.category
     : "";
+
+  // منتجات ذات صلة — استعلام مُصغّر بدل مسح الكتالوج
+  useEffect(() => {
+    if (!product?.category) return;
+    let cancelled = false;
+
+    const category = resolveCategory(product.category, categories);
+    const aliases = [
+      ...new Set(
+        [product.category, category?.id, category?.name, category?.nameEn]
+          .filter((v): v is string => Boolean(v)),
+      ),
+    ];
+
+    getProductsPage({ pageSize: 8, categoryAliases: aliases })
+      .then(({ products: page }) => {
+        if (cancelled) return;
+        setRelatedProducts(page.filter((p) => p.id !== product.id).slice(0, 4));
+      })
+      .catch((error) => {
+        console.error("Error loading related products:", error);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [product?.id, product?.category, categories]);
 
   // إعادة تعيين عند تغيير المنتج
   useEffect(() => {
@@ -164,7 +235,7 @@ const ProductDetail: React.FC = () => {
     }
   };
 
-  if (!product && !productsLoaded) {
+  if (!product && loadingProduct) {
     return (
       <div className="product-detail-page">
         <div className="container">
@@ -218,10 +289,6 @@ const ProductDetail: React.FC = () => {
     ? Math.round(((displayOldPrice! - displayPrice) / displayOldPrice!) * 100)
     : 0;
 
-  // منتجات ذات صلة (نفس التصنيف)
-  const relatedProducts = products
-    .filter((p) => p.category === product.category && p.id !== product.id)
-    .slice(0, 4);
 
   return (
     <div className="product-detail-page">

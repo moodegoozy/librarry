@@ -5,7 +5,6 @@ import { auth } from "./config/firebase";
 import {
   getUserById,
   createOrUpdateUser,
-  subscribeToProducts,
   subscribeToCategories,
 } from "./services/firestore";
 import { useStore } from "./store/useStore";
@@ -186,7 +185,7 @@ const StoreLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 const App: React.FC = () => {
-  const { setUser, setProducts, setCategories } = useStore();
+  const { setUser, setCategories } = useStore();
   const [loading, setLoading] = useState(true);
 
   // محرّك الظهور التدريجي عند التمرير (يعمل لكل الصفحات تلقائياً)
@@ -195,19 +194,14 @@ const App: React.FC = () => {
   // تحميل صفحة الرابط مسبقاً عند مرور المؤشر عليه — يجعل التنقّل فورياً
   useRoutePrefetch();
 
-  // الاشتراك المركزي في المنتجات والتصنيفات
+  // التصنيفات فقط — قائمة صغيرة تحتاجها كل الصفحات. المنتجات لم تعد تُحمَّل
+  // مركزياً: كل صفحة تجلب ما تعرضه، ولوحة التحكم تشترك في الكتالوج كاملاً.
   useEffect(() => {
-    const unsubProducts = subscribeToProducts((products) =>
-      setProducts(products),
-    );
     const unsubCategories = subscribeToCategories((categories) =>
       setCategories(categories),
     );
-    return () => {
-      unsubProducts();
-      unsubCategories();
-    };
-  }, [setProducts, setCategories]);
+    return () => unsubCategories();
+  }, [setCategories]);
 
   // الحفاظ على جلسة المستخدم عند تحديث الصفحة
   useEffect(() => {

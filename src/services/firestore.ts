@@ -13,6 +13,14 @@ import {
   onSnapshot,
   Timestamp,
   increment,
+  limit,
+  startAfter,
+  documentId,
+} from "firebase/firestore";
+import type {
+  QueryDocumentSnapshot,
+  DocumentData,
+  QueryConstraint,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 import type { Product, Category } from "../types";
@@ -21,16 +29,99 @@ import type { Product, Category } from "../types";
 
 export const productsCollection = collection(db, "products");
 
+/** تحويل مستند Firestore إلى منتج. مُشترك بين كل استعلامات المنتجات. */
+const toProduct = (
+  snap: QueryDocumentSnapshot<DocumentData> | DocumentData,
+): Product => {
+  const data = snap.data();
+  return {
+    id: snap.id,
+    ...data,
+    createdAt: data.createdAt?.toDate() || new Date(),
+    updatedAt: data.updatedAt?.toDate() || new Date(),
+  } as Product;
+};
+
+/** المنتجات المخفية (لا تُشحن للسعودية) لا تظهر في المتجر. */
+const isVisibleInStore = (p: Product) =>
+  (p as Product & { shipsToSA?: boolean }).shipsToSA !== false;
+
 export const getProducts = async (): Promise<Product[]> => {
   const snapshot = await getDocs(
     query(productsCollection, orderBy("createdAt", "desc")),
   );
-  return snapshot.docs.map((doc) => ({
-    id: doc.id,
-    ...doc.data(),
-    createdAt: doc.data().createdAt?.toDate() || new Date(),
-    updatedAt: doc.data().updatedAt?.toDate() || new Date(),
-  })) as Product[];
+  return snapshot.docs.map(toProduct);
+};
+
+export interface ProductsPage {
+  products: Product[];
+  /** مؤشر الصفحة التالية — نمرره كما هو للاستدعاء التالي. */
+  cursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * صفحة واحدة من المنتجات. هذا ما يستخدمه المتجر بدل تحميل الكتالوج كاملاً:
+ * التصفية بالتصنيف تتم على الخادم، والصفحة التالية تُجلب عند الطلب فقط.
+ *
+ * `categoryAliases` تقبل عدة صيغ لأن المنتج يخزّن تصنيفه كمعرّف (لوحة التحكم)
+ * أو كاسم (مخازن) — و `in` في Firestore تسمح حتى ٣٠ قيمة، ونحن نمرر ٤ كحد أقصى.
+ */
+export const getProductsPage = async (options: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  categoryAliases?: string[];
+  featuredOnly?: boolean;
+}): Promise<ProductsPage> => {
+  const { pageSize = 24, cursor = null, categoryAliases, featuredOnly } = options;
+
+  const constraints: QueryConstraint[] = [];
+  if (categoryAliases?.length) {
+    constraints.push(where("category", "in", categoryAliases.slice(0, 30)));
+  }
+  if (featuredOnly) constraints.push(where("featured", "==", true));
+
+  constraints.push(orderBy("createdAt", "desc"));
+  if (cursor) constraints.push(startAfter(cursor));
+  // نطلب عنصراً زائداً لنعرف إن كانت هناك صفحة تالية دون استعلام إضافي
+  constraints.push(limit(pageSize + 1));
+
+  const snapshot = await getDocs(query(productsCollection, ...constraints));
+
+  const hasMore = snapshot.docs.length > pageSize;
+  const docs = hasMore ? snapshot.docs.slice(0, pageSize) : snapshot.docs;
+
+  return {
+    products: docs.map(toProduct).filter(isVisibleInStore),
+    cursor: docs.length ? docs[docs.length - 1] : null,
+    hasMore,
+  };
+};
+
+/** منتج واحد بمعرّفه — قراءة مستند واحد بدل مسح الكتالوج. */
+export const getProductById = async (id: string): Promise<Product | null> => {
+  const snap = await getDoc(doc(db, "products", id));
+  return snap.exists() ? toProduct(snap) : null;
+};
+
+/**
+ * منتجات بمعرّفاتها (المفضلة، التحقق من المخزون). Firestore يسمح بـ ٣٠ معرّفاً
+ * في استعلام `in` الواحد، فنقسّمها على دفعات ونشغّلها بالتوازي.
+ */
+export const getProductsByIds = async (ids: string[]): Promise<Product[]> => {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (unique.length === 0) return [];
+
+  const batches: string[][] = [];
+  for (let i = 0; i < unique.length; i += 30) batches.push(unique.slice(i, i + 30));
+
+  const results = await Promise.all(
+    batches.map((batch) =>
+      getDocs(query(productsCollection, where(documentId(), "in", batch))),
+    ),
+  );
+
+  return results.flatMap((snap) => snap.docs.map(toProduct));
 };
 
 export const addProduct = async (
@@ -71,23 +162,24 @@ export const decrementStock = async (
   });
 };
 
+/**
+ * مستمع لحظي للكتالوج **كاملاً**. مكلف — يُستخدم في لوحة التحكم فقط، حيث
+ * الإدارة تحتاج كل المنتجات. صفحات المتجر تستعمل `getProductsPage` بدلاً منه.
+ *
+ * `includeHidden` يُبقي ما لا يُشحن للسعودية ظاهراً للإدارة كي تتمكن من
+ * تعديله، بينما يُخفى عن العميل لأن طلبه يفشل حتماً لدى المورّد.
+ */
 export const subscribeToProducts = (
   callback: (products: Product[]) => void,
+  options: { includeHidden?: boolean } = {},
 ) => {
   return onSnapshot(
     query(productsCollection, orderBy("createdAt", "desc")),
     (snapshot) => {
-      const products = snapshot.docs
-        .map((doc) => ({
-          id: doc.id,
-          ...doc.data(),
-          createdAt: doc.data().createdAt?.toDate() || new Date(),
-          updatedAt: doc.data().updatedAt?.toDate() || new Date(),
-        }))
-        // نستبعد ما لا يُشحن للسعودية: طلبه يفشل حتماً لدى المورّد.
-        // غير المفحوص (shipsToSA غير معرّف) يبقى ظاهراً.
-        .filter((p) => (p as Product).shipsToSA !== false) as Product[];
-      callback(products);
+      const products = snapshot.docs.map(toProduct);
+      callback(
+        options.includeHidden ? products : products.filter(isVisibleInStore),
+      );
     },
   );
 };

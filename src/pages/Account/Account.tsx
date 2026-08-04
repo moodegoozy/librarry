@@ -21,8 +21,9 @@ import { signOut } from "firebase/auth";
 import { auth, db } from "../../config/firebase";
 import { doc, updateDoc } from "firebase/firestore";
 import { useStore } from "../../store/useStore";
-import { getUserOrders } from "../../services/firestore";
+import { getUserOrders, getProductsByIds } from "../../services/firestore";
 import type { FirestoreOrder } from "../../services/firestore";
+import type { Product } from "../../types";
 import Header from "../../components/Header/Header";
 import Footer from "../../components/Footer/Footer";
 import "./Account.css";
@@ -30,7 +31,25 @@ import "./Account.css";
 const Account: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, setUser, wishlist, toggleWishlist, products } = useStore();
+  const { user, setUser, wishlist, toggleWishlist } = useStore();
+
+  // منتجات المفضلة تُجلب بمعرّفاتها — عادةً بضعة مستندات، لا الكتالوج كله
+  const [products, setProducts] = useState<Product[]>([]);
+  useEffect(() => {
+    if (wishlist.length === 0) {
+      setProducts([]);
+      return;
+    }
+    let cancelled = false;
+    getProductsByIds(wishlist)
+      .then((items) => {
+        if (!cancelled) setProducts(items);
+      })
+      .catch((error) => console.error("Error loading wishlist:", error));
+    return () => {
+      cancelled = true;
+    };
+  }, [wishlist]);
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(location.search);
     if (params.get("tab") === "orders") return "orders";

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ChevronLeft,
@@ -18,6 +18,8 @@ import {
 import ProductCard from "../../components/ProductCard/ProductCard";
 import CircuitBackground from "../../components/CircuitBackground/CircuitBackground";
 import { useStore } from "../../store/useStore";
+import { getProductsPage } from "../../services/firestore";
+import type { Product } from "../../types";
 import "./Home.css";
 import "./Home.premium.css";
 
@@ -42,9 +44,32 @@ const colorMap: Record<string, string> = {
 };
 
 const Home: React.FC = () => {
-  const { products, categories } = useStore();
+  const { categories } = useStore();
 
-  const featuredProducts = products.filter((p) => p.featured);
+  // الرئيسية تعرض ٨ منتجات و٤ مميزة فقط — نطلب هذا العدد بالضبط بدل الكتالوج كله
+  const [products, setProducts] = useState<Product[]>([]);
+  const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    Promise.all([
+      getProductsPage({ pageSize: 8 }),
+      getProductsPage({ pageSize: 4, featuredOnly: true }),
+    ])
+      .then(([latest, featured]) => {
+        if (cancelled) return;
+        setProducts(latest.products);
+        setFeaturedProducts(featured.products);
+      })
+      .catch((error) => {
+        console.error("Error loading home products:", error);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <div className="home">

@@ -16,8 +16,10 @@ import { useStore } from "../../store/useStore";
 import {
   addOrder,
   getSettings,
+  getProductsByIds,
 } from "../../services/firestore";
 import { calculateShipping, cartNeedsShipping } from "../../utils/shipping";
+import type { CartItem } from "../../types";
 import { createTamaraCheckout, authorizeTamaraOrder } from "../../services/tamara";
 import { createTabbyCheckout, captureTabbyPayment } from "../../services/tabby";
 import {
@@ -34,6 +36,30 @@ import TapCardForm, {
 import TapApplePay from "../../components/TapApplePay/TapApplePay";
 import TapPaymentModal from "../../components/TapPaymentModal/TapPaymentModal";
 import "./Checkout.css";
+
+/**
+ * التحقق من المخزون وقت الطلب. نقرأ مستندات منتجات السلة مباشرة بدل الاعتماد
+ * على نسخة محمّلة في الذاكرة — أدق (المخزون قد يكون تغيّر) وأخف (عدد عناصر
+ * السلة فقط). عند فشل القراءة نسمح بالمتابعة: المشغّل يخصم المخزون لاحقاً،
+ * وحجب الطلب بسبب عطل شبكة أسوأ من تمريره.
+ */
+const findStockErrors = async (cart: CartItem[]): Promise<string[]> => {
+  try {
+    const fresh = await getProductsByIds(cart.map((item) => item.product.id));
+    const byId = new Map(fresh.map((p) => [p.id, p]));
+
+    return cart.flatMap((item) => {
+      const current = byId.get(item.product.id);
+      if (!current || current.stock >= item.quantity) return [];
+      return [
+        `${item.product.name}: متوفر ${current.stock} فقط (طلبت ${item.quantity})`,
+      ];
+    });
+  } catch (error) {
+    console.error("Stock check failed:", error);
+    return [];
+  }
+};
 
 interface ShippingSettings {
   freeShippingThreshold: number;
@@ -413,16 +439,7 @@ const Checkout: React.FC = () => {
 
     try {
       // التحقق من توفر المخزون
-      const { products } = useStore.getState();
-      const stockErrors: string[] = [];
-      for (const item of cart) {
-        const currentProduct = products.find((p) => p.id === item.product.id);
-        if (currentProduct && currentProduct.stock < item.quantity) {
-          stockErrors.push(
-            `${item.product.name}: متوفر ${currentProduct.stock} فقط (طلبت ${item.quantity})`
-          );
-        }
-      }
+      const stockErrors = await findStockErrors(cart);
       if (stockErrors.length > 0) {
         alert(
           "بعض المنتجات غير متوفرة بالكمية المطلوبة:\n" + stockErrors.join("\n")
@@ -536,16 +553,7 @@ const Checkout: React.FC = () => {
 
     try {
       // التحقق من توفر المخزون
-      const { products } = useStore.getState();
-      const stockErrors: string[] = [];
-      for (const item of cart) {
-        const currentProduct = products.find((p) => p.id === item.product.id);
-        if (currentProduct && currentProduct.stock < item.quantity) {
-          stockErrors.push(
-            `${item.product.name}: متوفر ${currentProduct.stock} فقط (طلبت ${item.quantity})`
-          );
-        }
-      }
+      const stockErrors = await findStockErrors(cart);
       if (stockErrors.length > 0) {
         alert(
           "بعض المنتجات غير متوفرة بالكمية المطلوبة:\n" + stockErrors.join("\n")
@@ -663,17 +671,8 @@ const Checkout: React.FC = () => {
   };
 
   // التحقق من المخزون قبل بدء أي دفع بتاب (بطاقة أو آبل باي)
-  const checkTapStock = (): boolean => {
-    const { products } = useStore.getState();
-    const stockErrors: string[] = [];
-    for (const item of cart) {
-      const currentProduct = products.find((p) => p.id === item.product.id);
-      if (currentProduct && currentProduct.stock < item.quantity) {
-        stockErrors.push(
-          `${item.product.name}: متوفر ${currentProduct.stock} فقط (طلبت ${item.quantity})`
-        );
-      }
-    }
+  const checkTapStock = async (): Promise<boolean> => {
+    const stockErrors = await findStockErrors(cart);
     if (stockErrors.length > 0) {
       alert(
         "بعض المنتجات غير متوفرة بالكمية المطلوبة:\n" + stockErrors.join("\n")
@@ -686,13 +685,13 @@ const Checkout: React.FC = () => {
   // زر الدفع بالبطاقة:
   // - إن كان النموذج المُضمّن جاهزاً → نُوكِّن البطاقة داخل الصفحة (بدون تحويل)
   // - إن تعذّر تحميله (نطاق غير مُسجَّل لدى تاب مثلاً) → نستخدم صفحة تاب المستضافة
-  const handleTapPayClick = () => {
+  const handleTapPayClick = async () => {
     if (!user) {
       navigate("/login");
       return;
     }
     if (isSubmitting) return;
-    if (!checkTapStock()) return;
+    if (!(await checkTapStock())) return;
 
     setTapError(null);
 
@@ -706,13 +705,13 @@ const Checkout: React.FC = () => {
   };
 
   // آبل باي — مسار REST مستقل تماماً: تاب تتولّى التدفّق بشهادتها الخاصة
-  const handleApplePayClick = () => {
+  const handleApplePayClick = async () => {
     if (!user) {
       navigate("/login");
       return;
     }
     if (isSubmitting) return;
-    if (!checkTapStock()) return;
+    if (!(await checkTapStock())) return;
 
     setTapError(null);
     void handleTapToken("src_apple_pay");
@@ -790,7 +789,7 @@ const Checkout: React.FC = () => {
   // يُنشئ عملية الدفع في الخادم: بتوكن بطاقة إن وُجد، وإلا يُرجع رابط صفحة تاب
   const handleTapToken = async (tokenId: string) => {
     if (!user) return;
-    if (!checkTapStock()) {
+    if (!(await checkTapStock())) {
       setTapProcessing(false);
       return;
     }
@@ -920,16 +919,7 @@ const Checkout: React.FC = () => {
 
     try {
       // التحقق من توفر المخزون قبل إرسال الطلب
-      const { products } = useStore.getState();
-      const stockErrors: string[] = [];
-      for (const item of cart) {
-        const currentProduct = products.find((p) => p.id === item.product.id);
-        if (currentProduct && currentProduct.stock < item.quantity) {
-          stockErrors.push(
-            `${item.product.name}: متوفر ${currentProduct.stock} فقط (طلبت ${item.quantity})`,
-          );
-        }
-      }
+      const stockErrors = await findStockErrors(cart);
       if (stockErrors.length > 0) {
         alert(
           "بعض المنتجات غير متوفرة بالكمية المطلوبة:\n" +

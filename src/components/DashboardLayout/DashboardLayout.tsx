@@ -21,7 +21,7 @@ import {
 import { signOut } from "firebase/auth";
 import { auth } from "../../config/firebase";
 import { useStore } from "../../store/useStore";
-import { subscribeToOrders } from "../../services/firestore";
+import { subscribeToOrders, subscribeToProducts } from "../../services/firestore";
 import type { FirestoreOrder } from "../../services/firestore";
 import logoImage from "../../assets/logo.jpeg";
 import "./DashboardLayout.css";
@@ -61,7 +61,7 @@ const m5aznMenuItems = [
 const DashboardLayout: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { sidebarOpen, toggleSidebar, user, setUser } = useStore();
+  const { sidebarOpen, toggleSidebar, user, setUser, setProducts } = useStore();
   const [pendingCount, setPendingCount] = useState(0);
   const [pendingOrders, setPendingOrders] = useState<FirestoreOrder[]>([]);
   const [notificationOpen, setNotificationOpen] = useState(false);
@@ -78,6 +78,13 @@ const DashboardLayout: React.FC = () => {
     });
     return () => unsubscribe();
   }, []);
+
+  // الكتالوج كاملاً — للوحة التحكم وحدها. صفحات المتجر تجلب ما تعرضه فقط،
+  // فلا يدفع العميل ثمن تحميل كل المنتجات في كل صفحة.
+  useEffect(() => {
+    const unsubscribe = subscribeToProducts((products) => setProducts(products));
+    return () => unsubscribe();
+  }, [setProducts]);
 
   // إغلاق القوائم عند النقر خارجها
   useEffect(() => {
