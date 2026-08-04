@@ -73,7 +73,7 @@ const ProductDetail: React.FC = () => {
     if (!product?.hasVariants || !product.variantTypes) return null;
     
     const colorType = product.variantTypes.find(
-      (vt) => vt.name === "اللون" || vt.name.toLowerCase() === "color"
+      (vt) => vt.name === "اللون" || (vt.name || "").toLowerCase() === "color"
     );
     
     if (colorType && selectedVariants[colorType.name]) {
@@ -336,7 +336,7 @@ const ProductDetail: React.FC = () => {
             {product.hasVariants && product.variantTypes && product.variantTypes.length > 0 && (
               <div className="variants-selection">
                 {product.variantTypes.map((variantType) => {
-                  const isColorType = variantType.name === "اللون" || variantType.name.toLowerCase() === "color";
+                  const isColorType = variantType.name === "اللون" || (variantType.name || "").toLowerCase() === "color";
                   
                   return (
                     <div key={variantType.name} className={`variant-group ${isColorType ? "color-group" : ""}`}>

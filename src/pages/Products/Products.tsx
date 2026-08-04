@@ -19,12 +19,27 @@ const Products: React.FC = () => {
   // فلترة المنتجات
   let filteredProducts = [...products];
 
+  // التصنيف قد يصل في الرابط كمعرّف أو كاسم عربي أو إنجليزي، والمنتج يخزّنه
+  // كاسم. نبني قائمة المرادفات المقبولة للتصنيف المطلوب حتى تتطابق كل الحالات.
+  const matchedCategory = categoryParam
+    ? categories.find(
+        (c) =>
+          c.id === categoryParam ||
+          c.name === categoryParam ||
+          (c.nameEn || "").toLowerCase() === categoryParam.toLowerCase(),
+      )
+    : undefined;
+
   // فلتر حسب التصنيف
   if (categoryParam) {
-    filteredProducts = filteredProducts.filter(
-      (p) =>
-        p.category === categoryParam ||
-        p.category.toLowerCase() === categoryParam.toLowerCase(),
+    const aliases = new Set(
+      [categoryParam, matchedCategory?.id, matchedCategory?.name, matchedCategory?.nameEn]
+        .filter(Boolean)
+        .map((v) => String(v).toLowerCase()),
+    );
+
+    filteredProducts = filteredProducts.filter((p) =>
+      aliases.has((p.category || "").toLowerCase()),
     );
   }
 
@@ -36,11 +51,13 @@ const Products: React.FC = () => {
   // فلتر البحث
   const activeSearch = searchParam || searchQuery;
   if (activeSearch) {
+    // منتجات المورّدين قد تصل بحقول ناقصة — الوصول المباشر يُسقط الصفحة
+    const needle = activeSearch.toLowerCase();
     filteredProducts = filteredProducts.filter(
       (p) =>
-        p.name.includes(activeSearch) ||
-        p.nameEn.toLowerCase().includes(activeSearch.toLowerCase()) ||
-        p.description.includes(activeSearch),
+        (p.name || "").toLowerCase().includes(needle) ||
+        (p.nameEn || "").toLowerCase().includes(needle) ||
+        (p.description || "").toLowerCase().includes(needle),
     );
   }
 
@@ -65,14 +82,7 @@ const Products: React.FC = () => {
 
   const getPageTitle = () => {
     if (featuredParam === "true") return "عروض اليوم";
-    if (categoryParam) {
-      const cat = categories.find(
-        (c) =>
-          c.id === categoryParam ||
-          c.nameEn.toLowerCase() === categoryParam.toLowerCase(),
-      );
-      return cat?.name || categoryParam;
-    }
+    if (categoryParam) return matchedCategory?.name || categoryParam;
     if (activeSearch) return `نتائج البحث: ${activeSearch}`;
     return "جميع المنتجات";
   };
