@@ -420,7 +420,49 @@ function wooStatusToInternal(s?: string): string | undefined {
   }
 }
 
-function orderToWoo(id: string, o: FirestoreOrder) {
+/**
+ * بناء خريطة معرّف المنتج ← الـ SKU المُعلن.
+ *
+ * بنود الطلب عندنا تحفظ معرّف المنتج فقط بلا SKU، بينما يتعرّف مخازن على
+ * منتجاته بالـ SKU — فبند بـ SKU فارغ لا يُنفَّذ لديهم. نجلب الـ SKU من
+ * المنتج نفسه بنفس القاعدة المستخدمة في /products (الحقل أو معرّف المستند).
+ */
+async function buildSkuMap(
+  db: FirebaseFirestore.Firestore,
+  orders: FirestoreOrder[]
+): Promise<Map<string, string>> {
+  const ids = new Set<string>();
+  orders.forEach((o) =>
+    (o.items || []).forEach((it) => {
+      if (it.productId) ids.add(String(it.productId));
+    })
+  );
+
+  const map = new Map<string, string>();
+  if (ids.size === 0) return map;
+
+  const idList = [...ids];
+  // getAll محدود بعدد المستندات في الطلب الواحد، فنقسّم على دفعات
+  for (let i = 0; i < idList.length; i += 100) {
+    const chunk = idList.slice(i, i + 100);
+    const snaps = await db.getAll(
+      ...chunk.map((pid) => db.doc(`products/${pid}`))
+    );
+    snaps.forEach((snap, idx) => {
+      const pid = chunk[idx];
+      const data = snap.data() as FirestoreProduct | undefined;
+      map.set(pid, (data?.sku as string) || pid);
+    });
+  }
+
+  return map;
+}
+
+function orderToWoo(
+  id: string,
+  o: FirestoreOrder,
+  skuMap?: Map<string, string>
+) {
   const addr = o.address || {};
   const nameParts = (addr.fullName || o.customer || "").split(/\s+/);
   const firstName = nameParts[0] || "";
@@ -451,7 +493,11 @@ function orderToWoo(id: string, o: FirestoreOrder) {
     total_tax: "0.00",
     taxes: [],
     meta_data: [],
-    sku: it.sku || "",
+    // الـ SKU هو ما يربط البند بمنتج المورّد؛ تركه فارغاً يعني طلباً
+    // لا يستطيع مخازن تنفيذه
+    sku:
+      it.sku ||
+      (it.productId ? skuMap?.get(String(it.productId)) || "" : ""),
     price: Number(it.price || 0),
   }));
   return {
@@ -863,8 +909,10 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
         }
         // نفس منطق المنتجات: ترقيم صفحات صحيح حتى يتوقف العميل عند آخر صفحة
         const snap = await q.get();
-        const all = snap.docs.map((d) =>
-          orderToWoo(d.id, d.data() as FirestoreOrder)
+        const orderDocs = snap.docs.map((d) => d.data() as FirestoreOrder);
+        const skuMap = await buildSkuMap(db, orderDocs);
+        const all = snap.docs.map((d, i) =>
+          orderToWoo(d.id, orderDocs[i], skuMap)
         );
 
         const total = all.length;
@@ -899,7 +947,8 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
           return;
         }
         if (method === "GET") {
-          sendJson(res, 200, orderToWoo(id, doc.data() as FirestoreOrder));
+          const one = doc.data() as FirestoreOrder;
+          sendJson(res, 200, orderToWoo(id, one, await buildSkuMap(db, [one])));
           return;
         }
         if (method === "PUT" || method === "PATCH") {
@@ -928,7 +977,12 @@ export const wcApi = functions.https.onRequest(async (req, res) => {
           }
           await ref.update(update);
           const fresh = await ref.get();
-          sendJson(res, 200, orderToWoo(id, fresh.data() as FirestoreOrder));
+          const updated = fresh.data() as FirestoreOrder;
+          sendJson(
+            res,
+            200,
+            orderToWoo(id, updated, await buildSkuMap(db, [updated]))
+          );
           return;
         }
       }

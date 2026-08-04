@@ -390,7 +390,36 @@ function wooStatusToInternal(s) {
         default: return s;
     }
 }
-function orderToWoo(id, o) {
+/**
+ * بناء خريطة معرّف المنتج ← الـ SKU المُعلن.
+ *
+ * بنود الطلب عندنا تحفظ معرّف المنتج فقط بلا SKU، بينما يتعرّف مخازن على
+ * منتجاته بالـ SKU — فبند بـ SKU فارغ لا يُنفَّذ لديهم. نجلب الـ SKU من
+ * المنتج نفسه بنفس القاعدة المستخدمة في /products (الحقل أو معرّف المستند).
+ */
+async function buildSkuMap(db, orders) {
+    const ids = new Set();
+    orders.forEach((o) => (o.items || []).forEach((it) => {
+        if (it.productId)
+            ids.add(String(it.productId));
+    }));
+    const map = new Map();
+    if (ids.size === 0)
+        return map;
+    const idList = [...ids];
+    // getAll محدود بعدد المستندات في الطلب الواحد، فنقسّم على دفعات
+    for (let i = 0; i < idList.length; i += 100) {
+        const chunk = idList.slice(i, i + 100);
+        const snaps = await db.getAll(...chunk.map((pid) => db.doc(`products/${pid}`)));
+        snaps.forEach((snap, idx) => {
+            const pid = chunk[idx];
+            const data = snap.data();
+            map.set(pid, (data === null || data === void 0 ? void 0 : data.sku) || pid);
+        });
+    }
+    return map;
+}
+function orderToWoo(id, o, skuMap) {
     const addr = o.address || {};
     const nameParts = (addr.fullName || o.customer || "").split(/\s+/);
     const firstName = nameParts[0] || "";
@@ -421,7 +450,10 @@ function orderToWoo(id, o) {
         total_tax: "0.00",
         taxes: [],
         meta_data: [],
-        sku: it.sku || "",
+        // الـ SKU هو ما يربط البند بمنتج المورّد؛ تركه فارغاً يعني طلباً
+        // لا يستطيع مخازن تنفيذه
+        sku: it.sku ||
+            (it.productId ? (skuMap === null || skuMap === void 0 ? void 0 : skuMap.get(String(it.productId))) || "" : ""),
         price: Number(it.price || 0),
     }));
     return {
@@ -800,7 +832,9 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
                 }
                 // نفس منطق المنتجات: ترقيم صفحات صحيح حتى يتوقف العميل عند آخر صفحة
                 const snap = await q.get();
-                const all = snap.docs.map((d) => orderToWoo(d.id, d.data()));
+                const orderDocs = snap.docs.map((d) => d.data());
+                const skuMap = await buildSkuMap(db, orderDocs);
+                const all = snap.docs.map((d, i) => orderToWoo(d.id, orderDocs[i], skuMap));
                 const total = all.length;
                 const totalPages = Math.max(1, Math.ceil(total / perPage));
                 const items = all.slice((page - 1) * perPage, page * perPage);
@@ -831,7 +865,8 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
                     return;
                 }
                 if (method === "GET") {
-                    sendJson(res, 200, orderToWoo(id, doc.data()));
+                    const one = doc.data();
+                    sendJson(res, 200, orderToWoo(id, one, await buildSkuMap(db, [one])));
                     return;
                 }
                 if (method === "PUT" || method === "PATCH") {
@@ -861,7 +896,8 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
                     }
                     await ref.update(update);
                     const fresh = await ref.get();
-                    sendJson(res, 200, orderToWoo(id, fresh.data()));
+                    const updated = fresh.data();
+                    sendJson(res, 200, orderToWoo(id, updated, await buildSkuMap(db, [updated])));
                     return;
                 }
             }
