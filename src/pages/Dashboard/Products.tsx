@@ -67,6 +67,9 @@ const Products: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [translating, setTranslating] = useState(false);
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState("");
+  const [movingCategory, setMovingCategory] = useState(false);
   const [productUrl, setProductUrl] = useState("");
   const [urlLoading, setUrlLoading] = useState(false);
   const [showUrlModal, setShowUrlModal] = useState(false);
@@ -414,6 +417,41 @@ ${parts.join(" • ")}`);
     }
   };
 
+  /** نقل المنتجات المحددة إلى تصنيف واحد */
+  const handleBulkCategory = async () => {
+    if (selectedIds.size === 0 || !bulkCategory) return;
+
+    setMovingCategory(true);
+    let moved = 0;
+    let failed = 0;
+
+    try {
+      for (const id of selectedIds) {
+        try {
+          await updateProductInFirestore(id, { category: bulkCategory });
+          moved++;
+        } catch (error) {
+          console.error(`Failed to move product ${id}:`, error);
+          failed++;
+        }
+      }
+
+      const name =
+        categories.find((c) => c.id === bulkCategory)?.name || bulkCategory;
+      alert(
+        failed
+          ? `نُقل ${moved} منتج إلى «${name}» — وتعذّر ${failed}`
+          : `تم نقل ${moved} منتج إلى «${name}»`
+      );
+
+      setSelectedIds(new Set());
+      setShowCategoryModal(false);
+      setBulkCategory("");
+    } finally {
+      setMovingCategory(false);
+    }
+  };
+
   // حذف المنتجات المحددة
   const handleBulkDelete = async () => {
     if (selectedIds.size === 0) return;
@@ -638,6 +676,15 @@ ${parts.join(" • ")}`);
               ? `ترجمة المحدّد (${selectedIds.size})`
               : "ترجمة الكل"}
           </button>
+          {selectedIds.size > 0 && (
+            <button
+              className="btn btn-outline"
+              onClick={() => setShowCategoryModal(true)}
+            >
+              <Tag size={18} />
+              نقل لتصنيف ({selectedIds.size})
+            </button>
+          )}
           {selectedIds.size > 0 && (
             <button
               className="btn btn-outline"
@@ -1320,6 +1367,75 @@ ${parts.join(" • ")}`);
                   <Link2 size={16} />
                 )}
                 إضافة مباشرة
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* نقل المحدد إلى تصنيف */}
+      {showCategoryModal && (
+        <div className="modal-overlay" onClick={() => setShowCategoryModal(false)}>
+          <div
+            className="modal"
+            style={{ maxWidth: "460px" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2>
+                <Tag size={20} /> نقل {selectedIds.size} منتج إلى تصنيف
+              </h2>
+              <button
+                className="close-btn"
+                onClick={() => setShowCategoryModal(false)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <div className="form-group">
+                <label>اختر التصنيف</label>
+                <select
+                  value={bulkCategory}
+                  onChange={(e) => setBulkCategory(e.target.value)}
+                >
+                  <option value="">— اختر —</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p style={{ color: "#64748b", fontSize: "0.85rem" }}>
+                سيتم تغيير تصنيف كل المنتجات المحددة. لا يؤثر على بياناتها
+                الأخرى.
+              </p>
+            </div>
+
+            <div className="modal-footer">
+              <button
+                className="btn btn-outline"
+                onClick={() => setShowCategoryModal(false)}
+                disabled={movingCategory}
+              >
+                إلغاء
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={handleBulkCategory}
+                disabled={!bulkCategory || movingCategory}
+              >
+                {movingCategory ? (
+                  <>
+                    <Loader size={18} className="spinner" /> جاري النقل...
+                  </>
+                ) : (
+                  <>
+                    <Tag size={18} /> نقل المنتجات
+                  </>
+                )}
               </button>
             </div>
           </div>
