@@ -291,9 +291,18 @@ function productToWoo(id, p, categoryMap) {
         categories,
         tags: [],
         images,
-        attributes: [],
+        // نُعلن الخيارات كما نخزّنها — إعلانها فارغة يجعل المنصات الخارجية
+        // تظن أن المنتج بلا خيارات فتُعيد إنشاءها أو تتجاهل فروق الأسعار
+        attributes: (Array.isArray(p.variantTypes) ? p.variantTypes : []).map((vt, i) => ({
+            id: i + 1,
+            name: vt.name || "",
+            position: i,
+            visible: true,
+            variation: true,
+            options: (vt.options || []).map((o) => o.value || "").filter(Boolean),
+        })),
         default_attributes: [],
-        variations: [],
+        variations: (Array.isArray(p.variants) ? p.variants : []).map((v) => stableIntId(String(v.id || ""))),
         grouped_products: [],
         menu_order: 0,
         meta_data: [
@@ -504,6 +513,74 @@ function orderToWoo(id, o, skuMap) {
         fee_lines: [],
         coupon_lines: [],
         refunds: [],
+    };
+}
+/**
+ * تحويل خيار ووكومرس إلى صيغة متغيّرات متجرنا.
+ *
+ * ووكومرس يصف الخيار بمصفوفة attributes: [{name:"اللون", option:"أحمر"}]
+ * بينما متجرنا يخزّنها كخريطة {اللون: أحمر} ليسهل مطابقتها عند الشراء.
+ */
+function wooToVariant(raw) {
+    var _a, _b;
+    const attrs = Array.isArray(raw.attributes)
+        ? raw.attributes
+        : [];
+    const options = {};
+    attrs.forEach((a) => {
+        var _a, _b;
+        const key = String(a.name || "").trim();
+        const value = String((_b = (_a = a.option) !== null && _a !== void 0 ? _a : a.value) !== null && _b !== void 0 ? _b : "").trim();
+        if (key && value)
+            options[key] = value;
+    });
+    const regular = toNumber(raw.regular_price);
+    const sale = toNumber(raw.sale_price);
+    const price = (_a = sale !== null && sale !== void 0 ? sale : toNumber(raw.price)) !== null && _a !== void 0 ? _a : regular;
+    // خيار بلا سعر ولا تمييز لا فائدة منه
+    if (Object.keys(options).length === 0 && price === undefined)
+        return null;
+    const id = String(raw.id || "") ||
+        String(raw.sku || "") ||
+        Object.values(options).join("-") ||
+        `v${Date.now()}`;
+    const image = raw.image;
+    const images = (image === null || image === void 0 ? void 0 : image.src) ? [image.src] : [];
+    const variant = {
+        id,
+        sku: String(raw.sku || ""),
+        options,
+        stock: (_b = toNumber(raw.stock_quantity)) !== null && _b !== void 0 ? _b : 0,
+        images,
+        supplierVariantId: String(raw.id || ""),
+    };
+    if (price !== undefined)
+        variant.price = price;
+    // السعر القديم يُعرض مشطوباً — فقط إن كان خصماً حقيقياً
+    if (regular !== undefined && price !== undefined && regular > price) {
+        variant.oldPrice = regular;
+    }
+    return variant;
+}
+/** الاتجاه المعاكس — لعرض الخيارات لعملاء ووكومرس */
+function variantToWoo(v) {
+    var _a, _b, _c, _d, _e, _f;
+    const options = (v.options || {});
+    return {
+        id: stableIntId(String(v.id || "")),
+        sku: v.sku || "",
+        price: String((_a = v.price) !== null && _a !== void 0 ? _a : 0),
+        regular_price: String((_c = (_b = v.oldPrice) !== null && _b !== void 0 ? _b : v.price) !== null && _c !== void 0 ? _c : 0),
+        sale_price: v.oldPrice ? String((_d = v.price) !== null && _d !== void 0 ? _d : 0) : "",
+        stock_quantity: Number((_e = v.stock) !== null && _e !== void 0 ? _e : 0),
+        stock_status: Number((_f = v.stock) !== null && _f !== void 0 ? _f : 0) > 0 ? "instock" : "outofstock",
+        manage_stock: true,
+        attributes: Object.entries(options).map(([name, option]) => ({
+            id: 0,
+            name,
+            option,
+        })),
+        image: Array.isArray(v.images) && v.images[0] ? { src: v.images[0] } : null,
     };
 }
 function webhookToWoo(id, d = {}) {
@@ -936,6 +1013,89 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
                 });
                 const created = await ref.get();
                 sendJson(res, 201, productToWoo(ref.id, created.data(), categoryMap));
+                return;
+            }
+            /**
+             * خيارات المنتج (variations).
+             *
+             * مخازن يرسل الخيارات وفروق أسعارها عبر
+             * POST /products/:id/variations/batch بعد إنشاء المنتج. بدون هذه
+             * النقطة كانت تُرفض بـ404 وتضيع الخيارات وفروق الأسعار كلياً.
+             */
+            if (parts.length >= 3 && parts[2] === "variations") {
+                const productId = await resolveDocId(db, "products", parts[1]);
+                if (!productId) {
+                    sendJson(res, 404, {
+                        code: "woocommerce_rest_product_invalid_id",
+                        message: "Invalid product ID.",
+                        data: { status: 404 },
+                    });
+                    return;
+                }
+                const pRef = db.collection("products").doc(productId);
+                const pDoc = await pRef.get();
+                const pData = (pDoc.data() || {});
+                const existing = Array.isArray(pData.variants)
+                    ? pData.variants
+                    : [];
+                if (method === "GET") {
+                    sendJson(res, 200, existing.map((v) => variantToWoo(v)));
+                    return;
+                }
+                const body = parseBody(req);
+                // batch: {create:[], update:[], delete:[]}
+                const incoming = [];
+                if (Array.isArray(body.create)) {
+                    incoming.push(...body.create);
+                }
+                if (Array.isArray(body.update)) {
+                    incoming.push(...body.update);
+                }
+                // إنشاء خيار مفرد (بلا batch)
+                if (!body.create && !body.update && (body.attributes || body.regular_price)) {
+                    incoming.push(body);
+                }
+                const deleteIds = Array.isArray(body.delete)
+                    ? body.delete.map(String)
+                    : [];
+                // نبني الخيارات مع الاحتفاظ بالموجود ودمج المتطابق
+                const merged = new Map();
+                existing.forEach((v) => merged.set(String(v.id), v));
+                deleteIds.forEach((id) => merged.delete(id));
+                for (const raw of incoming) {
+                    const variant = wooToVariant(raw);
+                    if (variant)
+                        merged.set(String(variant.id), variant);
+                }
+                const variants = [...merged.values()];
+                // أنواع الخيارات تُشتق من الخيارات نفسها ليعرضها المتجر
+                const typeMap = new Map();
+                variants.forEach((v) => {
+                    const opts = (v.options || {});
+                    Object.entries(opts).forEach(([k, val]) => {
+                        if (!typeMap.has(k))
+                            typeMap.set(k, new Set());
+                        if (val)
+                            typeMap.get(k).add(val);
+                    });
+                });
+                const variantTypes = [...typeMap.entries()].map(([name, values]) => ({
+                    name,
+                    options: [...values].map((value) => ({ name: value, value })),
+                }));
+                await pRef.update({
+                    variants,
+                    variantTypes,
+                    hasVariants: variants.length > 0,
+                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                });
+                console.log(`WC variations for ${productId}: ${variants.length} خيار، ` +
+                    `${variantTypes.length} نوع`);
+                sendJson(res, 200, {
+                    create: variants.map((v) => variantToWoo(v)),
+                    update: [],
+                    delete: deleteIds.map((id) => ({ id: Number(id) || 0, deleted: true })),
+                });
                 return;
             }
             // /products/:id  (يقبل الرقم الصحيح أو معرّف Firestore)

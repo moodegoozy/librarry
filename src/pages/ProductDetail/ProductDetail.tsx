@@ -125,9 +125,13 @@ const ProductDetail: React.FC = () => {
         return;
       }
       
-      // إضافة المنتج مع معلومات المتغيرات
+      // إضافة المنتج مع معلومات المتغيرات.
+      // نمرّر سعر الخيار المختار لا السعر الأساسي — وإلا بِيع الخيار
+      // الأغلى بسعر الأرخص.
       const productWithVariants = {
         ...product,
+        price: displayPrice,
+        ...(displayOldPrice !== undefined && { oldPrice: displayOldPrice }),
         selectedVariants: Object.keys(selectedVariants).length > 0 ? selectedVariants : undefined,
         images: displayImages, // استخدم صور المتغير المختار
       };
@@ -190,10 +194,28 @@ const ProductDetail: React.FC = () => {
     );
   }
 
+  /**
+   * الخيار المطابق لاختيار العميل.
+   *
+   * لكل خيار سعره ومخزونه، فعرض سعر المنتج الأساسي بينما يختار العميل
+   * خياراً أغلى يعني بيعه بأقل من تكلفته.
+   */
+  const activeVariant =
+    product.hasVariants && Array.isArray(product.variants)
+      ? product.variants.find((v) =>
+          Object.entries(v.options || {}).every(
+            ([key, value]) => selectedVariants[key] === value
+          )
+        )
+      : undefined;
+
+  const displayPrice = activeVariant?.price ?? product.price;
+  const displayOldPrice = activeVariant?.oldPrice ?? product.oldPrice;
+
   // خصم حقيقي فقط: سعر قديم مساوٍ للسعر أو أقل ليس تخفيضاً
-  const hasDiscount = !!product.oldPrice && product.oldPrice > product.price;
+  const hasDiscount = !!displayOldPrice && displayOldPrice > displayPrice;
   const discount = hasDiscount
-    ? Math.round(((product.oldPrice! - product.price) / product.oldPrice!) * 100)
+    ? Math.round(((displayOldPrice! - displayPrice) / displayOldPrice!) * 100)
     : 0;
 
   // منتجات ذات صلة (نفس التصنيف)
@@ -270,15 +292,15 @@ const ProductDetail: React.FC = () => {
             {/* Price */}
             <div className="product-price-section">
               <span className="current-price">
-                {formatPrice(product.price)}
+                {formatPrice(displayPrice)}
               </span>
               {hasDiscount && (
                 <>
                   <span className="old-price">
-                    {formatPrice(product.oldPrice!)}
+                    {formatPrice(displayOldPrice!)}
                   </span>
                   <span className="save-badge">
-                    وفر {formatPrice(product.oldPrice! - product.price)}
+                    وفر {formatPrice(displayOldPrice! - displayPrice)}
                   </span>
                 </>
               )}
