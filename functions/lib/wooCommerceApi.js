@@ -913,11 +913,15 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
                     // قيم افتراضية صالحة: منتج بلا سعر أو مخزون يظهر للعميل
                     // «ليس رقماً» ويكسر السلة والحسابات
                     name: "منتج",
+                    nameEn: "",
+                    description: "",
                     price: 0,
                     stock: 0,
                     category: "عام",
                     images: [],
                     featured: false,
+                    // أسماء مخازن تصل بالإنجليزية — نُعلّمها لتلتقطها الترجمة الذكية
+                    needsTranslation: true,
                     ...data,
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),

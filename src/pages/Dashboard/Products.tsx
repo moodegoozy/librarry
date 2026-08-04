@@ -70,9 +70,10 @@ const Products: React.FC = () => {
   const itemsPerPage = 10;
 
   const filteredProducts = products.filter((p) => {
+    // منتجات الموردين قد تصل بلا nameEn — الوصول المباشر ينهار
     const matchesSearch =
-      p.name.includes(searchQuery) ||
-      p.nameEn.toLowerCase().includes(searchQuery.toLowerCase());
+      (p.name || "").includes(searchQuery) ||
+      (p.nameEn || "").toLowerCase().includes(searchQuery.toLowerCase());
     const matchesCategory = !categoryFilter || p.category === categoryFilter;
     const matchesStock =
       !stockFilter ||
@@ -91,13 +92,15 @@ const Products: React.FC = () => {
     if (product) {
       setEditingProduct(product);
       setFormData({
-        name: product.name,
-        nameEn: product.nameEn,
-        description: product.description,
-        price: product.price.toString(),
+        // منتجات الموردين (مخازن/CJ) قد تصل بحقول ناقصة — القيمة undefined
+        // هنا تنهار لاحقاً عند trim() فيفشل الحفظ بلا سبب واضح
+        name: product.name || "",
+        nameEn: product.nameEn || "",
+        description: product.description || "",
+        price: (product.price ?? 0).toString(),
         oldPrice: product.oldPrice?.toString() || "",
-        category: product.category,
-        stock: product.stock.toString(),
+        category: product.category || "",
+        stock: (product.stock ?? 0).toString(),
         featured: product.featured,
         images: product.images,
         supplierUrl: product.supplierUrl || "",
@@ -180,7 +183,7 @@ const Products: React.FC = () => {
     e.preventDefault();
     
     // Validation
-    if (!formData.name.trim()) {
+    if (!(formData.name || "").trim()) {
       alert("يرجى إدخال اسم المنتج");
       return;
     }
@@ -218,9 +221,9 @@ const Products: React.FC = () => {
 
       // Build product data without undefined values (Firestore doesn't accept undefined)
       const productData: Record<string, unknown> = {
-        name: formData.name.trim(),
-        nameEn: formData.nameEn.trim(),
-        description: formData.description.trim(),
+        name: (formData.name || "").trim(),
+        nameEn: (formData.nameEn || "").trim(),
+        description: (formData.description || "").trim(),
         price: price,
         category: formData.category || "",
         images: allImages.length
