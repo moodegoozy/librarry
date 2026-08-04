@@ -29,8 +29,10 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const categoryName =
     categories.find((c) => c.id === product.category)?.name || product.category;
 
-  const discount = product.oldPrice
-    ? Math.round(((product.oldPrice - product.price) / product.oldPrice) * 100)
+  // خصم حقيقي فقط: سعر قديم مساوٍ للسعر أو أقل ليس تخفيضاً
+  const hasDiscount = !!product.oldPrice && product.oldPrice > product.price;
+  const discount = hasDiscount
+    ? Math.round(((product.oldPrice! - product.price) / product.oldPrice!) * 100)
     : 0;
 
   const formatPrice = (price: number) => {
@@ -106,8 +108,8 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         {/* Price */}
         <div className="product-pricing">
           <span className="current-price">{formatPrice(product.price)}</span>
-          {product.oldPrice && (
-            <span className="old-price">{formatPrice(product.oldPrice)}</span>
+          {hasDiscount && (
+            <span className="old-price">{formatPrice(product.oldPrice!)}</span>
           )}
         </div>
 

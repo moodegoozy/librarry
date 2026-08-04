@@ -190,8 +190,10 @@ const ProductDetail: React.FC = () => {
     );
   }
 
-  const discount = product.oldPrice
-    ? Math.round(((product.oldPrice - product.price) / product.oldPrice) * 100)
+  // خصم حقيقي فقط: سعر قديم مساوٍ للسعر أو أقل ليس تخفيضاً
+  const hasDiscount = !!product.oldPrice && product.oldPrice > product.price;
+  const discount = hasDiscount
+    ? Math.round(((product.oldPrice! - product.price) / product.oldPrice!) * 100)
     : 0;
 
   // منتجات ذات صلة (نفس التصنيف)
@@ -270,13 +272,13 @@ const ProductDetail: React.FC = () => {
               <span className="current-price">
                 {formatPrice(product.price)}
               </span>
-              {product.oldPrice && (
+              {hasDiscount && (
                 <>
                   <span className="old-price">
-                    {formatPrice(product.oldPrice)}
+                    {formatPrice(product.oldPrice!)}
                   </span>
                   <span className="save-badge">
-                    وفر {formatPrice(product.oldPrice - product.price)}
+                    وفر {formatPrice(product.oldPrice! - product.price)}
                   </span>
                 </>
               )}

@@ -165,7 +165,7 @@ interface FirestoreProduct {
   nameEn?: string;
   description?: string;
   price?: number;
-  oldPrice?: number;
+  oldPrice?: number | null;
   stock?: number;
   category?: string;
   subcategory?: string;
@@ -335,9 +335,13 @@ function wooToProduct(body: Record<string, unknown>): FirestoreProduct {
   const price = sale ?? plain ?? regular;
   if (price !== undefined) out.price = price;
 
-  // السعر القديم يُعرض مشطوباً — لا معنى له إن لم يكن أعلى من سعر البيع
+  // السعر القديم يُعرض مشطوباً — لا معنى له إن لم يكن أعلى من سعر البيع.
+  // نُصفّره صراحةً عند عدم وجود خصم، وإلا بقي سعر قديم قديم مخزّن يُظهر
+  // «وفّر ٠٫٠٠» بعد أن يتساوى السعران.
   if (regular !== undefined && price !== undefined && regular > price) {
     out.oldPrice = regular;
+  } else if (price !== undefined) {
+    out.oldPrice = null;
   }
 
   const stock = toNumber(body.stock_quantity);
