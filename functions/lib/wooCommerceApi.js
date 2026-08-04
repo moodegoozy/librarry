@@ -299,7 +299,31 @@ function productToWoo(id, p, categoryMap) {
         ],
     };
 }
+/**
+ * تحويل قيمة ووكومرس إلى رقم صالح.
+ *
+ * ووكومرس يرسل الأسعار والكميات كنصوص، وقد تأتي فارغة أو بفواصل آلاف
+ * أو برمز عملة. تمريرها مباشرة إلى Number() ينتج NaN فيُخزَّن في المنتج
+ * ويظهر للعميل «ليس رقماً». نُرجع undefined عند التعذّر فلا يُكتب الحقل.
+ */
+function toNumber(value) {
+    if (value == null || value === "")
+        return undefined;
+    if (typeof value === "number")
+        return Number.isFinite(value) ? value : undefined;
+    if (typeof value === "string") {
+        // نلتقط أول رقم صحيح في النص — يتجاوز رموز العملة («7.31 ر.س»)
+        // وفواصل الآلاف («1,250.50») معاً
+        const match = value.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+        if (!match)
+            return undefined;
+        const n = Number(match[0]);
+        return Number.isFinite(n) ? n : undefined;
+    }
+    return undefined;
+}
 function wooToProduct(body) {
+    var _a;
     const out = {};
     if (typeof body.name === "string")
         out.name = body.name;
@@ -308,14 +332,20 @@ function wooToProduct(body) {
     if (typeof body.short_description === "string" && !out.description) {
         out.description = body.short_description;
     }
-    if (body.regular_price != null)
-        out.oldPrice = Number(body.regular_price);
-    if (body.sale_price != null && body.sale_price !== "")
-        out.price = Number(body.sale_price);
-    else if (body.price != null)
-        out.price = Number(body.price);
-    if (body.stock_quantity != null)
-        out.stock = Number(body.stock_quantity);
+    const regular = toNumber(body.regular_price);
+    const sale = toNumber(body.sale_price);
+    const plain = toNumber(body.price);
+    // سعر البيع هو المخفّض إن وُجد، وإلا السعر المعلن
+    const price = (_a = sale !== null && sale !== void 0 ? sale : plain) !== null && _a !== void 0 ? _a : regular;
+    if (price !== undefined)
+        out.price = price;
+    // السعر القديم يُعرض مشطوباً — لا معنى له إن لم يكن أعلى من سعر البيع
+    if (regular !== undefined && price !== undefined && regular > price) {
+        out.oldPrice = regular;
+    }
+    const stock = toNumber(body.stock_quantity);
+    if (stock !== undefined)
+        out.stock = stock;
     if (typeof body.sku === "string")
         out.sku = body.sku;
     if (typeof body.featured === "boolean")
@@ -683,6 +713,14 @@ exports.wcApi = functions.https.onRequest(async (req, res) => {
                 const body = parseBody(req);
                 const data = wooToProduct(body);
                 const ref = await db.collection("products").add({
+                    // قيم افتراضية صالحة: منتج بلا سعر أو مخزون يظهر للعميل
+                    // «ليس رقماً» ويكسر السلة والحسابات
+                    name: "منتج",
+                    price: 0,
+                    stock: 0,
+                    category: "عام",
+                    images: [],
+                    featured: false,
                     ...data,
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
