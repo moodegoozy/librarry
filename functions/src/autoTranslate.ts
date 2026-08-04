@@ -16,6 +16,39 @@ const ENDPOINT = "https://api.mymemory.translated.net/get";
 // حد الخدمة المجانية للطلب الواحد
 const MAX_CHARS = 500;
 
+/**
+ * الخدمة المجانية تحظر الطلبات المتلاحقة (HTTP 429). إرسال عشرة طلبات
+ * في ثانية — كما كان يحدث — يوقف الترجمة بالكامل، فنُباعد بينها.
+ */
+const MIN_INTERVAL_MS = 1200;
+const MAX_RETRIES = 3;
+
+let lastCallAt = 0;
+let queue: Promise<unknown> = Promise.resolve();
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+/** يُسلسل الطلبات ويضمن فاصلاً زمنياً بينها */
+function schedule<T>(task: () => Promise<T>): Promise<T> {
+  const run = queue.then(async () => {
+    const wait = lastCallAt + MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastCallAt = Date.now();
+    return task();
+  });
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+/** تُرفع عند نفاد الحصة اليومية ليتوقف الاستدعاء بدل إهدار الوقت */
+export class TranslationQuotaError extends Error {
+  constructor() {
+    super("تم تجاوز حد خدمة الترجمة المجانية. حاول لاحقاً.");
+    this.name = "TranslationQuotaError";
+  }
+}
+
 /** هل النص إنجليزي أصلاً؟ لا نترجم ما هو عربي بالفعل */
 export function looksEnglish(text: string): boolean {
   if (!text) return false;
@@ -36,45 +69,66 @@ export async function translateToArabic(
   if (!clean || !looksEnglish(clean)) return null;
 
   const source = clean.slice(0, MAX_CHARS);
+  const url = `${ENDPOINT}?q=${encodeURIComponent(source)}&langpair=en|ar`;
 
-  try {
-    const url = `${ENDPOINT}?q=${encodeURIComponent(source)}&langpair=en|ar`;
-    const res = await fetch(url, { timeout: 12000 } as never);
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const res = await schedule(() =>
+        fetch(url, { timeout: 15000 } as never)
+      );
 
-    if (!res.ok) {
-      console.warn(`Auto-translate: HTTP ${res.status}`);
+      // تجاوز الحد — ننتظر تصاعدياً ونعيد المحاولة بدل الاستسلام
+      if (res.status === 429) {
+        if (attempt < MAX_RETRIES) {
+          const backoff = 2 ** attempt * 2000;
+          console.warn(
+            `Auto-translate: تجاوز الحد — إعادة المحاولة بعد ${backoff}ms`
+          );
+          await sleep(backoff);
+          continue;
+        }
+        console.warn("Auto-translate: تجاوز الحد بعد كل المحاولات");
+        throw new TranslationQuotaError();
+      }
+
+      if (!res.ok) {
+        console.warn(`Auto-translate: HTTP ${res.status}`);
+        return null;
+      }
+
+      const data = (await res.json()) as {
+        responseStatus?: number;
+        responseData?: { translatedText?: string; match?: number };
+        quotaFinished?: boolean;
+      };
+
+      if (data.quotaFinished) {
+        console.warn("Auto-translate: انتهت الحصة المجانية اليوم");
+        throw new TranslationQuotaError();
+      }
+
+      const out = (data.responseData?.translatedText || "").trim();
+
+      // الخدمة تُعيد النص كما هو أو رسالة خطأ عند التعذّر
+      if (!out || out.toUpperCase().includes("INVALID") || out === source) {
+        return null;
+      }
+
+      // نرفض ناتجاً بلا حرف عربي — يعني أن الترجمة لم تحدث فعلاً
+      if (!/[؀-ۿ]/.test(out)) return null;
+
+      return out;
+    } catch (error) {
+      if (error instanceof TranslationQuotaError) throw error;
+      console.warn(
+        "Auto-translate failed:",
+        error instanceof Error ? error.message : error
+      );
       return null;
     }
-
-    const data = (await res.json()) as {
-      responseStatus?: number;
-      responseData?: { translatedText?: string; match?: number };
-      quotaFinished?: boolean;
-    };
-
-    if (data.quotaFinished) {
-      console.warn("Auto-translate: انتهت الحصة المجانية اليوم");
-      return null;
-    }
-
-    const out = (data.responseData?.translatedText || "").trim();
-
-    // الخدمة تُعيد النص كما هو أو رسالة خطأ عند التعذّر
-    if (!out || out.toUpperCase().includes("INVALID") || out === source) {
-      return null;
-    }
-
-    // نرفض ناتجاً بلا حرف عربي — يعني أن الترجمة لم تحدث فعلاً
-    if (!/[؀-ۿ]/.test(out)) return null;
-
-    return out;
-  } catch (error) {
-    console.warn(
-      "Auto-translate failed:",
-      error instanceof Error ? error.message : error
-    );
-    return null;
   }
+
+  return null;
 }
 
 /** يزيل وسوم HTML — أوصاف المورّدين تأتي بها غالباً */

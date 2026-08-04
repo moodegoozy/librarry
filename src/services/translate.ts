@@ -73,6 +73,8 @@ export interface FreeTranslateResult {
   skipped: number;
   failed: number;
   descriptionsTranslated: number;
+  /** نفدت الحصة المجانية — توقّفت الترجمة قبل إتمام الكل */
+  quotaHit?: boolean;
 }
 
 export async function translateNamesFree(params?: {

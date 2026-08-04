@@ -406,8 +406,10 @@ const Products: React.FC = () => {
         parts.push(`وصف ${res.descriptionsTranslated}`);
       if (res.skipped) parts.push(`عربي أصلاً ${res.skipped}`);
       if (res.failed) parts.push(`تعذّر ${res.failed}`);
-      alert(`من أصل ${res.total} منتج:
-${parts.join(" • ")}`);
+      const note = res.quotaHit
+        ? "\n\n⚠️ توقّفت الترجمة: نفدت الحصة المجانية اليومية.\nأعد المحاولة لاحقاً لإكمال الباقي."
+        : "";
+      alert(`من أصل ${res.total} منتج:\n${parts.join(" • ")}${note}`);
       setSelectedIds(new Set());
     } catch (error) {
       const msg = error instanceof Error ? error.message : "خطأ غير معروف";

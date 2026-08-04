@@ -252,7 +252,11 @@ exports.translateProductNamesFree = functions
     let skipped = 0;
     let failed = 0;
     let descriptionsTranslated = 0;
+    let quotaHit = false;
     for (const doc of docs) {
+        // نفاد الحصة اليومية — نتوقف بدل إهدار الوقت في محاولات فاشلة
+        if (quotaHit)
+            break;
         const p = doc.data() || {};
         const name = String(p.name || "");
         const description = String(p.description || "");
@@ -293,6 +297,11 @@ exports.translateProductNamesFree = functions
             translated++;
         }
         catch (error) {
+            if (error instanceof autoTranslate.TranslationQuotaError) {
+                quotaHit = true;
+                console.warn("توقّفت الترجمة: نفدت الحصة المجانية");
+                break;
+            }
             console.error(`Free translate failed for ${doc.id}:`, error);
             failed++;
         }
@@ -303,6 +312,7 @@ exports.translateProductNamesFree = functions
         skipped,
         failed,
         descriptionsTranslated,
+        quotaHit,
     };
 });
 // ==================== الترجمة الذكية لأسماء المنتجات ====================
