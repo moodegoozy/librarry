@@ -1637,6 +1637,21 @@ export const onOrderUpdated = functions.firestore
       return; // لم تتغير الحالة
     }
 
+    // ===== إخطار مخازن بتغيّر الحالة =====
+    // الإلغاء عندنا يجب أن يصل المورّد فوراً وإلا جهّز طلباً ملغى وشحنه.
+    // نُطلق قبل فلترة الإيميلات ليشمل كل الحالات لا المهمة منها فقط.
+    try {
+      const wooPayload = await buildWooOrderPayload(orderId, after);
+      await deliverWooWebhook("order.updated", wooPayload);
+
+      if (after.status === "cancelled") {
+        await deliverWooWebhook("order.deleted", wooPayload);
+        console.log(`أُخطر مخازن بإلغاء الطلب ${orderId}`);
+      }
+    } catch (error) {
+      console.error(`فشل إخطار مخازن بتحديث الطلب ${orderId}:`, error);
+    }
+
     // إرسال إيميل فقط للحالات المهمة
     const emailStatuses = ["processing", "shipped", "delivered", "cancelled"];
     if (!emailStatuses.includes(after.status)) {
