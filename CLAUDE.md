@@ -201,7 +201,7 @@ Types live in `src/types/index.ts`; `FirestoreOrder` and settings interfaces are
 
 **Product**: `name` (ar), `nameEn`, `price`, `oldPrice`, `category` (id or name — see above), `subcategory`, `images[]`, `stock`, `featured`, `hasVariants`, `variants[]`, `shipsToSA`. CJ products additionally carry `isCJProduct`, `cjProductId`, `cjSku`, `cjSourcePrice`; supplier-portal products carry `isSupplierProduct`, `supplierId`, `supplierProductId`, `supplierPrice`.
 
-**Order**: `status` (pending → processing → shipped → delivered → cancelled), `paymentStatus` (pending → paid), `paypalOrderId`, `paypalCaptureId`, `tapChargeId`. CJ orders add `isCJOrder`, `cjOrderId`, `cjOrderNum`, `trackingNumber`. Firestore rules only let a customer create their own order with `status == 'pending'`; all later updates are admin/functions-only.
+**Order**: `status` (pending → processing → shipped → delivered → cancelled), `paymentStatus` (pending → paid — **written only by the gateways**: a cash-on-delivery or bank-transfer order never gets `paymentStatus: 'paid'`, not even after `delivered`, and there is no admin "mark as paid" control. Cash is the checkout default, so anything that computes revenue must count a `delivered` cash/bank order as collected — see `isRevenue` in `functions/src/assistantRead.ts` — or it silently drops the store's dominant payment method), `paypalOrderId`, `paypalCaptureId`, `tapChargeId`. CJ orders add `isCJOrder`, `cjOrderId`, `cjOrderNum`, `trackingNumber`. Firestore rules only let a customer create their own order with `status == 'pending'`; all later updates are admin/functions-only.
 
 **Category**: `name` (ar), `nameEn`, `icon` (Lucide icon name), `subcategories[]`, `order` (sort index), `noShipping` (digital category).
 

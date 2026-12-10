@@ -85,11 +85,11 @@ service cloud.firestore {
         && request.resource.data.total > 0
         && request.resource.data.items.size() > 0
         && request.resource.data.items.size() <= 50
-        && (!(request.resource.data.customer is string) || request.resource.data.customer.size() <= 120)
-        && (!(request.resource.data.email is string) || request.resource.data.email.size() <= 160)
-        && (!(request.resource.data.phone is string) || request.resource.data.phone.size() <= 24)
+        && (!(request.resource.data.customer is string) || request.resource.data.customer.size() <= 200)
+        && (!(request.resource.data.email is string) || request.resource.data.email.size() <= 200)
+        && (!(request.resource.data.phone is string) || request.resource.data.phone.size() <= 32)
         && (!('notes' in request.resource.data) || !(request.resource.data.notes is string) || request.resource.data.notes.size() <= 500)
-        && (!('shippingAddress' in request.resource.data) || !(request.resource.data.shippingAddress is string) || request.resource.data.shippingAddress.size() <= 400)
+        && (!('shippingAddress' in request.resource.data) || !(request.resource.data.shippingAddress is string) || request.resource.data.shippingAddress.size() <= 1000)
         // 'paid' من المتصفح مسار تمارا/تابي وحده: بقيّة البوابات يؤكّدها
         // الخادم في pending_payments قبل أن ينشئ الطلب أصلاً.
         && (!('paymentStatus' in request.resource.data)

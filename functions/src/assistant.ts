@@ -50,7 +50,7 @@ const DEFAULT_EFFORT = "low";
 
 const MAX_ROUNDS = 6;
 const MAX_TOOL_CALLS = 12;
-const MAX_TOKENS = 4096;
+const MAX_TOKENS = 16000;
 const MAX_HISTORY = 20;
 
 /** دولار لكل مليون رمز — للتقدير في السجل فقط */
@@ -490,6 +490,20 @@ const requireAdmin = async (
   return auth.uid;
 };
 
+/** وصف مختصر لخطأ الواجهة، لنُكمل الدورة بدل أن نرمي ونفقد كل شيء */
+const describeApiError = (error: unknown): string => {
+  if (error instanceof Anthropic.AuthenticationError) {
+    return "مفتاح Anthropic غير صالح";
+  }
+  if (error instanceof Anthropic.RateLimitError) {
+    return "تم تجاوز حد الطلبات على المفتاح، حاول بعد قليل";
+  }
+  if (error instanceof Anthropic.APIError) {
+    return `خطأ من واجهة Anthropic (${error.status || "?"})`;
+  }
+  return error instanceof Error ? cut(error.message, 160) : "خطأ غير متوقع";
+};
+
 const fail = (error: unknown): never => {
   if (error instanceof functions.https.HttpsError) throw error;
 
@@ -555,6 +569,13 @@ export const assistantChat = functions
         history.push({ role, content: [{ type: "text", text }] });
       }
 
+      // نافذة MAX_HISTORY زوجية على محادثة متناوبة تنتهي بالمستخدم تبدأ
+      // بدور المساعد — و"messages[0] must be user" خطأ 400 صريح. يظهر من
+      // السؤال الحادي عشر وما بعده ولا يتعافى وحده، فنُسقط الصدر.
+      while (history.length > 0 && history[0].role !== "user") {
+        history.shift();
+      }
+
       if (history.length === 0 || history[history.length - 1].role !== "user") {
         throw new functions.https.HttpsError(
           "invalid-argument",
@@ -583,6 +604,7 @@ export const assistantChat = functions
       let toolCalls = 0;
       let reply = "";
       let stoppedBy = "end_turn";
+      let apiError = "";
 
       for (let round = 0; round < MAX_ROUNDS; round++) {
         // النقطة المتحرّكة: آخر رسالة تُعلَّم للتخزين المؤقت في كل دورة
@@ -599,21 +621,34 @@ export const assistantChat = functions
           return { role: m.role, content: blocks };
         });
 
-        const response = await client.beta.messages.create({
-          model: settings.model,
-          max_tokens: MAX_TOKENS,
-          output_config: { effort: settings.effort },
-          system: [
-            {
-              type: "text",
-              text: SYSTEM_PROMPT,
-              cache_control: { type: "ephemeral" },
-            },
-          ],
-          tools: TOOLS,
-          tool_choice: { type: "auto" },
-          messages,
-        });
+        let response: Anthropic.Beta.BetaMessage;
+
+        try {
+          response = await client.beta.messages.create({
+            model: settings.model,
+            max_tokens: MAX_TOKENS,
+            output_config: { effort: settings.effort },
+            system: [
+              {
+                type: "text",
+                text: SYSTEM_PROMPT,
+                cache_control: { type: "ephemeral" },
+              },
+            ],
+            tools: TOOLS,
+            tool_choice: { type: "auto" },
+            messages,
+          });
+        } catch (callError) {
+          // لا نرمي من داخل الحلقة: أدوات التعديل قد نفّذت في دورة سابقة،
+          // ورميُ الخطأ يُفقد قائمة التعديلات وزرّ التراجع، ويترك
+          // الاستهلاك الذي حسبته أنثروبيك غير مسجَّل فلا يحدّه السقف
+          // اليومي — فيعيد المالك المحاولة عشر مرات بلا أثر في العدّاد.
+          apiError = describeApiError(callError);
+          stoppedBy = "api_error";
+          console.error("[Assistant] نداء فاشل:", apiError);
+          break;
+        }
 
         apiCalls++;
 
@@ -640,6 +675,18 @@ export const assistantChat = functions
 
         if (response.stop_reason !== "tool_use" || toolUses.length === 0) {
           if (response.stop_reason === "max_tokens") stoppedBy = "max_tokens";
+          break;
+        }
+
+        // الدورة الأخيرة: تنفيذ الأدوات هنا يعدّل منتجات ثم يرمي نتائجها
+        // لأن لا دورة بعدها تقرؤها — والمالك يرى "لم أحصل على جواب" بينما
+        // التعديل وقع فعلاً. نتوقف قبل التنفيذ.
+        if (round === MAX_ROUNDS - 1) {
+          stoppedBy = "round_limit";
+          if (!reply) {
+            reply =
+              "الطلب احتاج خطوات أكثر من المسموح في سؤال واحد. جزّئه: اسألني عن منتج أو جانب واحد في كل مرة.";
+          }
           break;
         }
 
@@ -698,8 +745,6 @@ export const assistantChat = functions
         if (toolCalls >= MAX_TOOL_CALLS) {
           stoppedBy = "tool_limit";
         }
-
-        if (round === MAX_ROUNDS - 1) stoppedBy = "round_limit";
       }
 
       const usage = await recordUsage(uid, settings.model, totals, apiCalls);
@@ -716,14 +761,24 @@ export const assistantChat = functions
           apiCalls,
           toolCalls,
           stoppedBy,
+          apiError,
           usage,
           createdAt: admin.firestore.FieldValue.serverTimestamp(),
         });
 
+      let finalReply = stripLinks(reply).trim();
+
+      if (!finalReply) {
+        finalReply = apiError
+          ? `تعذّر إكمال الجواب: ${apiError}`
+          : "لم أحصل على جواب. أعِد المحاولة أو صِغ السؤال بطريقة أخرى.";
+      } else if (apiError) {
+        finalReply = `${finalReply}\n\n(انقطع قبل الإكمال: ${apiError})`;
+      }
+
       return {
-        reply:
-          stripLinks(reply) ||
-          "لم أحصل على جواب. أعِد المحاولة أو صِغ السؤال بطريقة أخرى.",
+        reply: finalReply,
+        error: apiError,
         toolsUsed,
         actions,
         usage,
@@ -789,7 +844,7 @@ export const assistantSaveSettings = functions.https.onCall(
         assistantUpdatedBy: uid,
       };
 
-      if (data?.model !== undefined) {
+      if (data?.model != null) {
         const model = String(data.model);
         if (ALLOWED_MODELS.indexOf(model) < 0) {
           throw new functions.https.HttpsError(
@@ -800,7 +855,7 @@ export const assistantSaveSettings = functions.https.onCall(
         patch.assistantModel = model;
       }
 
-      if (data?.effort !== undefined) {
+      if (data?.effort != null) {
         const effort = String(data.effort);
         if (["low", "medium", "high"].indexOf(effort) < 0) {
           throw new functions.https.HttpsError(
@@ -811,11 +866,11 @@ export const assistantSaveSettings = functions.https.onCall(
         patch.assistantEffort = effort;
       }
 
-      if (data?.enabled !== undefined) {
+      if (data?.enabled != null) {
         patch.assistantEnabled = data.enabled === true;
       }
 
-      if (data?.dailyTokenCap !== undefined) {
+      if (data?.dailyTokenCap != null) {
         const cap = Math.floor(Number(data.dailyTokenCap));
         if (!isFinite(cap) || cap < 20000 || cap > 20000000) {
           throw new functions.https.HttpsError(

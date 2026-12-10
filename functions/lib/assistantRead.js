@@ -52,7 +52,7 @@ const ORDER_STATUSES = [
 const PAYMENT_STATUSES = ["pending", "paid"];
 /** سقف مسح الطلبات: نقرأ الأحدث ونرشّح في الذاكرة بدل فهارس مركّبة */
 const ORDER_SCAN = 400;
-const PRODUCT_SCAN = 1500;
+const PRODUCT_SCAN = 3000;
 const SUPPLIER_ORDER_SCAN = 800;
 const productRow = (id, d) => ({
     id,
@@ -130,8 +130,24 @@ const countOf = async (path) => {
         return -1;
     }
 };
-/** الإيراد يحتسب المدفوع غير الملغى فقط */
-const isRevenue = (row) => row.paymentStatus === "paid" && row.status !== "cancelled";
+/**
+ * المحصَّل فعلاً.
+ *
+ * نقطة حرجة: الدفع عند الاستلام والتحويل البنكي لا يكتبان
+ * paymentStatus أبداً في هذا المتجر — البوابات وحدها تكتبه — والدفع عند
+ * الاستلام هو الطريقة الافتراضية في الشراء. فلو اشترطنا "paid" وحده
+ * لأسقطنا معظم الإيراد وأظهرنا للمالك أرقاماً أقل من حقيقتها بكثير.
+ * فالطلب نقداً يُحتسب محصَّلاً عند التسليم.
+ */
+const COLLECT_ON_DELIVERY = ["cash", "bank"];
+const isRevenue = (row) => {
+    if (row.status === "cancelled")
+        return false;
+    if (row.paymentStatus === "paid")
+        return true;
+    return (row.status === "delivered" &&
+        COLLECT_ON_DELIVERY.indexOf(row.paymentMethod) >= 0);
+};
 const storeOverview = async () => {
     const [orders, productCount, customerCount] = await Promise.all([
         scanOrders(ORDER_SCAN),
@@ -180,17 +196,25 @@ const storeOverview = async () => {
     }
     const pending = orders.filter((o) => o.row.status === "pending").length;
     const processing = orders.filter((o) => o.row.status === "processing").length;
-    const unpaid = orders.filter((o) => o.row.paymentStatus !== "paid" && o.row.status !== "cancelled").length;
+    // ينتظر دفعاً إلكترونياً فعلاً — لا يشمل طلبات الاستلام التي تُحصَّل يداً بيد
+    const awaitingOnlinePayment = orders.filter((o) => o.row.status !== "cancelled" &&
+        o.row.paymentStatus !== "paid" &&
+        COLLECT_ON_DELIVERY.indexOf(o.row.paymentMethod) < 0).length;
+    const cashInPipeline = orders.filter((o) => o.row.status !== "cancelled" &&
+        o.row.status !== "delivered" &&
+        COLLECT_ON_DELIVERY.indexOf(o.row.paymentMethod) >= 0).length;
     return {
         scannedOrders: orders.length,
         scanLimit: ORDER_SCAN,
         productCount,
         customerCount,
-        openOrders: { pending, processing, unpaid },
+        openOrders: { pending, processing, awaitingOnlinePayment, cashInPipeline },
         totals,
         last14Days: series,
         timezone: "Asia/Riyadh",
         currency: "SAR",
+        revenueRule: "الإيراد = الطلبات التي أكّدت البوابة دفعها + طلبات الاستلام/التحويل التي وصلت للعميل. الملغى مستثنى.",
+        truncated: orders.length >= ORDER_SCAN,
     };
 };
 exports.storeOverview = storeOverview;
@@ -246,9 +270,15 @@ const buildAudit = async () => {
         if (d.cancelRequest)
             cancelRequests++;
     }
+    const truncated = products.length >= PRODUCT_SCAN || orders.length >= ORDER_SCAN;
     return {
         generatedAt: new Date().toISOString(),
         scanned: { products: products.length, orders: orders.length },
+        scanLimits: { products: PRODUCT_SCAN, orders: ORDER_SCAN },
+        truncated,
+        coverage: truncated
+            ? "بلغ المسح سقفه: الأعداد أدناه تغطي جزءاً من الكتالوج لا كلّه، فاذكر ذلك."
+            : "المسح غطّى الكتالوج والطلبات المقروءة كاملة.",
         problems: {
             visibleButOutOfStock: {
                 count: visibleOutOfStock.length,
@@ -319,6 +349,19 @@ const searchProducts = async (args) => {
     const limit = (0, assistantHelpers_1.clampInt)(args.limit, 10, 1, 25);
     const onlyOutOfStock = args.only_out_of_stock === true;
     const onlyHidden = args.only_hidden === true;
+    // معرّف صريح: نقرأه مباشرة — المسح محدود وقد لا يحتويه
+    const rawQuery = (0, assistantHelpers_1.cut)(args.query, 100);
+    if (/^[A-Za-z0-9_-]{15,128}$/.test(rawQuery)) {
+        const direct = await db().doc(`products/${rawQuery}`).get();
+        const data = direct.data();
+        if (data) {
+            return {
+                matchCount: 1,
+                lookedUpById: true,
+                products: [productRow(direct.id, data)],
+            };
+        }
+    }
     const products = await scanProducts(PRODUCT_SCAN);
     const matched = products.filter((p) => {
         if (onlyOutOfStock && p.stock > 0)
@@ -337,6 +380,7 @@ const searchProducts = async (args) => {
         matchCount: matched.length,
         scanned: products.length,
         scanLimit: PRODUCT_SCAN,
+        truncated: products.length >= PRODUCT_SCAN,
         products: matched.slice(0, limit),
     };
 };
@@ -364,6 +408,11 @@ const listOrders = async (args) => {
         matchCount: matched.length,
         revenueSar: revenue,
         windowDays: days,
+        scanned: orders.length,
+        scanLimit: ORDER_SCAN,
+        // المسح يقرأ الأحدث فقط: لو امتلأ فالنافذة الطويلة ناقصة والرقم أقل
+        // من حقيقته — على النموذج أن يقول ذلك لا أن يقدّمه رقماً نهائياً.
+        truncated: orders.length >= ORDER_SCAN,
         orders: matched.slice(0, limit).map((o) => o.row),
     };
 };
@@ -421,7 +470,14 @@ const topProducts = async (args) => {
         }
     }
     const ranked = Array.from(tally.values()).sort((a, b) => b.quantity - a.quantity);
-    return { windowDays: days, distinctProducts: ranked.length, products: ranked.slice(0, limit) };
+    return {
+        windowDays: days,
+        distinctProducts: ranked.length,
+        scanned: orders.length,
+        scanLimit: ORDER_SCAN,
+        truncated: orders.length >= ORDER_SCAN,
+        products: ranked.slice(0, limit),
+    };
 };
 exports.topProducts = topProducts;
 const supplierDues = async (args) => {
@@ -481,7 +537,10 @@ const supplierDues = async (args) => {
         suppliers: list,
         totalUnpaidSar: list.reduce((s, a) => (0, assistantHelpers_1.money)(s + a.unpaidDueSar), 0),
         totalPipelineSar: list.reduce((s, a) => (0, assistantHelpers_1.money)(s + a.pipelineDueSar), 0),
-        note: "الآيبان وبيانات المورد تُقرأ من /dashboard/suppliers/:id فقط",
+        scanned: ordersSnap.size,
+        scanLimit: SUPPLIER_ORDER_SCAN,
+        truncated: ordersSnap.size >= SUPPLIER_ORDER_SCAN,
+        note: "الآيبان وبيانات المورد تُقرأ من /dashboard/suppliers/:id فقط. إن كان truncated صحيحاً فقد يسقط طلب قديم غير مُسوّى من الحساب — تُراجع الأرقام النهائية من صفحة المورد.",
     };
 };
 exports.supplierDues = supplierDues;
@@ -536,7 +595,7 @@ const customersOverview = async (args) => {
             continue;
         const entry = byUser.get(uid) || { orders: 0, spent: 0, city: "" };
         entry.orders++;
-        if (o.row.paymentStatus === "paid") {
+        if (isRevenue(o.row)) {
             entry.spent = (0, assistantHelpers_1.money)(entry.spent + o.row.total);
         }
         if (!entry.city)
@@ -544,14 +603,14 @@ const customersOverview = async (args) => {
         byUser.set(uid, entry);
     }
     const buyers = Array.from(byUser.values());
-    const paidOrders = orders.filter((o) => isRevenue(o.row));
-    const revenue = paidOrders.reduce((s, o) => (0, assistantHelpers_1.money)(s + o.row.total), 0);
+    const collected = orders.filter((o) => isRevenue(o.row));
+    const revenue = collected.reduce((s, o) => (0, assistantHelpers_1.money)(s + o.row.total), 0);
     return {
         totalCustomers,
         buyersInScan: buyers.length,
         repeatBuyers: buyers.filter((b) => b.orders > 1).length,
-        averageOrderValueSar: paidOrders.length
-            ? (0, assistantHelpers_1.money)(revenue / paidOrders.length)
+        averageOrderValueSar: collected.length
+            ? (0, assistantHelpers_1.money)(revenue / collected.length)
             : 0,
         // مراتب بلا هوية — لا اسم ولا بريد ولا جوال ولا معرّف مستخدم
         topBuyers: buyers

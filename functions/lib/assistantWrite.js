@@ -208,7 +208,11 @@ const readImages = async (productId) => {
 const setMainImage = async (args, ctx) => {
     const productId = (0, assistantHelpers_1.safeId)(args.product_id, "معرّف المنتج");
     const images = await readImages(productId);
-    const index = (0, assistantHelpers_1.clampInt)(args.image_index, -1, 0, Math.max(images.length - 1, 0));
+    // لا clampInt هنا: وظيفته حدود الصفحات والأعداد. قصْر رقم صورة خارج
+    // النطاق إلى آخر صورة يرفع صورة لم يطلبها أحد ويبلّغ بنجاح كاذب
+    // ("جعل الصورة رقم ٥ رئيسية" لطلب كان على رقم ٩٩).
+    const rawIndex = Number(args.image_index);
+    const index = Number.isInteger(rawIndex) ? rawIndex : -1;
     if (images.length < 2) {
         throw new functions.https.HttpsError("failed-precondition", "المنتج لا يملك صوراً كافية لإعادة الترتيب");
     }

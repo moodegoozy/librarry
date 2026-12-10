@@ -265,7 +265,12 @@ export const setMainImage = async (
 ): Promise<Dict> => {
   const productId = safeId(args.product_id, "معرّف المنتج");
   const images = await readImages(productId);
-  const index = clampInt(args.image_index, -1, 0, Math.max(images.length - 1, 0));
+
+  // لا clampInt هنا: وظيفته حدود الصفحات والأعداد. قصْر رقم صورة خارج
+  // النطاق إلى آخر صورة يرفع صورة لم يطلبها أحد ويبلّغ بنجاح كاذب
+  // ("جعل الصورة رقم ٥ رئيسية" لطلب كان على رقم ٩٩).
+  const rawIndex = Number(args.image_index);
+  const index = Number.isInteger(rawIndex) ? rawIndex : -1;
 
   if (images.length < 2) {
     throw new functions.https.HttpsError(

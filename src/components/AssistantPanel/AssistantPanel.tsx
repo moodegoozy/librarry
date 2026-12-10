@@ -35,6 +35,8 @@ interface Bubble {
   actions?: AssistantAction[];
   sar?: number;
   tools?: string[];
+  /** الجواب لم يكتمل: بلغ سقف الطول أو الدورات أو انقطع النداء */
+  incomplete?: string;
 }
 
 const SUGGESTIONS = [
@@ -119,6 +121,14 @@ const AssistantPanel = () => {
 
       const res = await askAssistant(turns, conversationId.current);
 
+      const incomplete = res.error
+        ? "انقطع قبل الإكمال — راجع ما طُبّق أدناه"
+        : res.stoppedBy === "max_tokens"
+          ? "الجواب طويل وقُطع — اسأل عن جزء أصغر"
+          : res.stoppedBy === "round_limit" || res.stoppedBy === "tool_limit"
+            ? "بلغ حدّ الخطوات في سؤال واحد — جزّئ الطلب"
+            : undefined;
+
       setBubbles([
         ...nextBubbles,
         {
@@ -127,6 +137,7 @@ const AssistantPanel = () => {
           actions: res.actions,
           sar: res.usage?.estimatedSar,
           tools: res.toolsUsed,
+          incomplete,
         },
       ]);
 
@@ -161,18 +172,34 @@ const AssistantPanel = () => {
   const patchSettings = async (patch: Partial<AssistantSettings>) => {
     if (!settings) return;
 
-    const merged = { ...settings, ...patch } as AssistantSettings;
-    setSettings(merged);
+    const previous = settings;
+    setSettings({ ...settings, ...patch } as AssistantSettings);
 
     try {
-      await saveAssistantSettings({
-        model: patch.model,
-        effort: patch.effort,
-        enabled: patch.enabled,
-        dailyTokenCap: patch.dailyTokenCap,
-      });
+      // المفاتيح المتغيّرة وحدها. @firebase/functions يمرّ على كل مفتاح
+      // موجود في الكائن ويحوّل undefined إلى null، والخادم يرفض null
+      // كقيمة غير مدعومة — فإرسال الأربعة دائماً كان يُفشل كل حفظ.
+      const payload: {
+        model?: string;
+        effort?: string;
+        enabled?: boolean;
+        dailyTokenCap?: number;
+      } = {};
+
+      if (patch.model !== undefined) payload.model = patch.model;
+      if (patch.effort !== undefined) payload.effort = patch.effort;
+      if (patch.enabled !== undefined) payload.enabled = patch.enabled;
+      if (patch.dailyTokenCap !== undefined) {
+        payload.dailyTokenCap = patch.dailyTokenCap;
+      }
+
+      await saveAssistantSettings(payload);
+      setError("");
     } catch {
-      setError("تعذّر حفظ الإعدادات");
+      // الإرجاع ضروري: لو بقيت القائمة تعرض "الأرخص — Haiku" والمحفوظ
+      // أوبس، حُسب كل سؤال بأربعين ضعف السعر والمالك يظن أنه وفّر.
+      setSettings(previous);
+      setError("تعذّر حفظ الإعدادات — بقي الإعداد السابق");
     }
   };
 
@@ -300,6 +327,10 @@ const AssistantPanel = () => {
                   </div>
                 ))}
               </div>
+            )}
+
+            {b.incomplete && (
+              <div className="assistant-incomplete">{b.incomplete}</div>
             )}
 
             {b.role === "assistant" && typeof b.sar === "number" && (

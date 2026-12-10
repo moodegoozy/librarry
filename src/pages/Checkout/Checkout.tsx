@@ -1200,6 +1200,7 @@ const Checkout: React.FC = () => {
                           <input
                             type="text"
                             value={formData.fullName}
+                            maxLength={100}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -1240,6 +1241,7 @@ const Checkout: React.FC = () => {
                           <input
                             type="text"
                             value={formData.city}
+                            maxLength={60}
                             onChange={(e) =>
                               setFormData({ ...formData, city: e.target.value })
                             }
@@ -1255,6 +1257,7 @@ const Checkout: React.FC = () => {
                           <input
                             type="text"
                             value={formData.district}
+                            maxLength={60}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -1277,6 +1280,7 @@ const Checkout: React.FC = () => {
                           <input
                             type="text"
                             value={formData.street}
+                            maxLength={160}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -1295,6 +1299,7 @@ const Checkout: React.FC = () => {
                           <input
                             type="text"
                             value={formData.building}
+                            maxLength={40}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -1310,6 +1315,7 @@ const Checkout: React.FC = () => {
                         <input
                           type="text"
                           value={formData.nationalAddress}
+                          maxLength={60}
                           onChange={(e) =>
                             setFormData({
                               ...formData,

@@ -37,6 +37,8 @@ export interface AssistantAction {
 
 export interface AssistantReply {
   reply: string;
+  /** انقطاع في منتصف الحلقة: التعديلات المنفَّذة تصل مع هذا الحقل */
+  error?: string;
   toolsUsed: string[];
   actions: AssistantAction[];
   usage: AssistantUsage;
