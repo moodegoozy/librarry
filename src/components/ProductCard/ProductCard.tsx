@@ -4,6 +4,7 @@ import { ShoppingCart, Heart, Eye, Star, Zap } from "lucide-react";
 import type { Product } from "../../types";
 import { useStore } from "../../store/useStore";
 import BuyNowModal from "../BuyNowModal/BuyNowModal";
+import { PLACEHOLDER_IMAGE, handleImageError } from "../../utils/productImage";
 import "./ProductCard.css";
 import "./ProductCard.premium.css";
 
@@ -56,7 +57,8 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       {/* Image */}
       <Link to={`/product/${product.id}`} className="product-image">
         <img
-          src={product.images[0] || "/placeholder.jpg"}
+          src={product.images[0] || PLACEHOLDER_IMAGE}
+          onError={handleImageError}
           alt={product.name}
           loading="lazy"
         />

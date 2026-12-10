@@ -26,6 +26,7 @@ import type { FirestoreOrder } from "../../services/firestore";
 import type { Product } from "../../types";
 import Header from "../../components/Header/Header";
 import Footer from "../../components/Footer/Footer";
+import { PLACEHOLDER_IMAGE, handleImageError } from "../../utils/productImage";
 import "./Account.css";
 
 const Account: React.FC = () => {
@@ -615,7 +616,8 @@ const Account: React.FC = () => {
                         return (
                           <div key={product.id} className="wishlist-item">
                             <img
-                              src={product.images[0] || "/placeholder.jpg"}
+                              src={product.images[0] || PLACEHOLDER_IMAGE}
+                              onError={handleImageError}
                               alt={product.name}
                               className="wishlist-image"
                             />

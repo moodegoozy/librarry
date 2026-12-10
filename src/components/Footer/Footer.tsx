@@ -1,10 +1,6 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import {
-  Facebook,
-  Twitter,
-  Instagram,
-  Youtube,
   MapPin,
   Phone,
   Mail,
@@ -12,9 +8,36 @@ import {
   Truck,
   Shield,
   Headphones,
+  HandCoins,
+  Landmark,
 } from "lucide-react";
+import saudiEmblem from "../../assets/saudi-emblem.svg";
+import madaLogo from "../../assets/payments/mada.svg";
+import visaLogo from "../../assets/payments/visa.svg";
+import mastercardLogo from "../../assets/payments/mastercard.svg";
+import applePayLogo from "../../assets/payments/applepay.svg";
+import tabbyLogo from "../../assets/payments/tabby.svg";
+import tamaraLogo from "../../assets/payments/tamara.png";
 import "./Footer.css";
 import "./Footer.premium.css";
+
+const COMMERCIAL_REGISTRATION = "7023717189";
+
+// طرق الدفع المفعّلة فعلاً في صفحة الدفع (تاب تغطي مدى والبطاقات وآبل باي).
+// لا نضيف شعار طريقة لا يقبلها المتجر حتى لا نضلّل العميل.
+const PAYMENT_LOGOS = [
+  { name: "مدى", logos: [{ src: madaLogo, height: 20 }] },
+  {
+    name: "فيزا وماستركارد",
+    logos: [
+      { src: visaLogo, height: 12 },
+      { src: mastercardLogo, height: 22 },
+    ],
+  },
+  { name: "Apple Pay", logos: [{ src: applePayLogo, height: 24 }] },
+  { name: "تابي", logos: [{ src: tabbyLogo, height: 24 }] },
+  { name: "تمارا", logos: [{ src: tamaraLogo, height: 24 }] },
+];
 
 const Footer: React.FC = () => {
   return (
@@ -66,20 +89,6 @@ const Footer: React.FC = () => {
                 متجرك الأول للإلكترونيات والأجهزة الذكية. نقدم لك أفضل المنتجات
                 بأفضل الأسعار مع ضمان الجودة وخدمة ما بعد البيع.
               </p>
-              <div className="footer-social">
-                <a href="#" className="social-link">
-                  <Facebook size={20} />
-                </a>
-                <a href="#" className="social-link">
-                  <Twitter size={20} />
-                </a>
-                <a href="#" className="social-link">
-                  <Instagram size={20} />
-                </a>
-                <a href="#" className="social-link">
-                  <Youtube size={20} />
-                </a>
-              </div>
             </div>
 
             {/* Quick Links */}
@@ -157,9 +166,45 @@ const Footer: React.FC = () => {
       {/* Bottom Bar */}
       <div className="footer-bottom">
         <div className="container">
-          <p>
-            © {new Date().getFullYear()} جبوري للإلكترونيات. جميع الحقوق محفوظة.
-          </p>
+          <div className="footer-bottom-inner">
+            <div className="legal-badge">
+              <span className="legal-badge-icon">
+                <img src={saudiEmblem} alt="" width={50} height={54} />
+              </span>
+              <div className="legal-badge-text">
+                <span className="legal-badge-label">السجل التجاري</span>
+                <span className="legal-badge-value">
+                  {COMMERCIAL_REGISTRATION}
+                </span>
+              </div>
+            </div>
+            <p>
+              © {new Date().getFullYear()} جبوري للإلكترونيات. جميع الحقوق
+              محفوظة.
+            </p>
+          </div>
+
+          <ul className="footer-payments" aria-label="طرق الدفع المتاحة">
+            {PAYMENT_LOGOS.map((method) => (
+              <li key={method.name} className="payment-pill" title={method.name}>
+                {method.logos.map((logo, i) => (
+                  <img
+                    key={logo.src}
+                    src={logo.src}
+                    alt={i === 0 ? method.name : ""}
+                    style={{ height: logo.height }}
+                    loading="lazy"
+                  />
+                ))}
+              </li>
+            ))}
+            <li className="payment-pill" title="الدفع عند الاستلام">
+              <HandCoins size={24} color="#15803d" aria-label="الدفع عند الاستلام" />
+            </li>
+            <li className="payment-pill" title="التحويل البنكي">
+              <Landmark size={22} color="#123a6b" aria-label="التحويل البنكي" />
+            </li>
+          </ul>
         </div>
       </div>
     </footer>

@@ -104,25 +104,6 @@
   transform: translateX(-6px);
 }
 
-/* — التواصل الاجتماعي — */
-.social-link {
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  transition:
-    transform var(--dur) var(--ease-out-back),
-    background var(--dur) var(--ease-out-soft),
-    box-shadow var(--dur) var(--ease-out-soft),
-    border-color var(--dur) var(--ease-out-soft);
-}
-
-.social-link:hover {
-  transform: translateY(-4px);
-  background: var(--grad-accent-text);
-  border-color: transparent;
-  box-shadow: var(--glow-accent);
-}
-
 /* — معلومات التواصل — */
 .footer-contact svg {
   color: var(--secondary);

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" role="img" aria-label="لا توجد صورة">
+  <rect width="400" height="400" fill="#f1f4f8"/>
+  <g fill="none" stroke="#123a6b" stroke-opacity="0.28" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M110 150l90-46 90 46-90 46-90-46z"/>
+    <path d="M110 150v100l90 46 90-46V150"/>
+    <path d="M200 196v100"/>
+  </g>
+  <circle cx="290" cy="118" r="13" fill="#ff6b1a" fill-opacity="0.75"/>
+  <text x="200" y="330" text-anchor="middle" fill="#123a6b" fill-opacity="0.55"
+        font-family="Tajawal, 'Segoe UI', Tahoma, sans-serif" font-size="30">لا توجد صورة</text>
+</svg>

@@ -24,6 +24,7 @@ import { useStore } from "../../store/useStore";
 import { subscribeToOrders, subscribeToProducts } from "../../services/firestore";
 import type { FirestoreOrder } from "../../services/firestore";
 import logoImage from "../../assets/logo.jpeg";
+import AssistantPanel from "../AssistantPanel/AssistantPanel";
 import "./DashboardLayout.css";
 
 const menuItems = [
@@ -56,6 +57,12 @@ const yakkyofyMenuItems = [
 
 const m5aznMenuItems = [
   { path: "/dashboard/m5azn-settings", icon: Store, label: "ربط مع مخازن" },
+];
+
+const supplierMenuItems = [
+  { path: "/dashboard/suppliers", icon: Users, label: "الموردون" },
+  { path: "/dashboard/supplier-products", icon: Package, label: "منتجات الموردين" },
+  { path: "/dashboard/supplier-orders", icon: Truck, label: "طلبات الموردين" },
 ];
 
 const DashboardLayout: React.FC = () => {
@@ -282,6 +289,35 @@ const DashboardLayout: React.FC = () => {
               </li>
             ))}
           </ul>
+
+          <div
+            style={{
+              padding: "12px 20px 6px",
+              fontSize: "11px",
+              fontWeight: 700,
+              color: "rgba(255,255,255,0.4)",
+              textTransform: "uppercase",
+              letterSpacing: "1px",
+              marginTop: "8px",
+              borderTop: "1px solid rgba(255,255,255,0.1)",
+            }}
+          >
+            الموردون
+          </div>
+          <ul>
+            {supplierMenuItems.map((item) => (
+              <li key={item.path}>
+                <Link
+                  to={item.path}
+                  className={`nav-link ${isActive(item.path) ? "active" : ""}`}
+                  onClick={handleNavClick}
+                >
+                  <item.icon size={20} />
+                  <span>{item.label}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
         </nav>
 
         <div className="sidebar-footer">
@@ -301,7 +337,13 @@ const DashboardLayout: React.FC = () => {
               <Menu size={24} />
             </button>
             <h1 className="page-title">
-              {[...menuItems, ...cjMenuItems, ...yakkyofyMenuItems, ...m5aznMenuItems].find((item) =>
+              {[
+                ...menuItems,
+                ...cjMenuItems,
+                ...yakkyofyMenuItems,
+                ...m5aznMenuItems,
+                ...supplierMenuItems,
+              ].find((item) =>
                 isActive(
                   item.path,
                   "exact" in item
@@ -459,6 +501,9 @@ const DashboardLayout: React.FC = () => {
       {sidebarOpen && (
         <div className="sidebar-overlay" onClick={toggleSidebar} />
       )}
+
+      {/* مساعد المتجر — الصلاحية مفحوصة أعلاه فلا يحتاج حاجزاً خاصاً */}
+      <AssistantPanel />
     </div>
   );
 };

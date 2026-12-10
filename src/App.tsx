@@ -137,6 +137,52 @@ const M5aznSettings = lazyWithRetry(
   () => import("./pages/Dashboard/M5aznSettings"),
   "M5aznSettings",
 );
+const Suppliers = lazyWithRetry(
+  () => import("./pages/Dashboard/Suppliers"),
+  "Suppliers",
+);
+const SupplierDetail = lazyWithRetry(
+  () => import("./pages/Dashboard/SupplierDetail"),
+  "SupplierDetail",
+);
+const SupplierProductsReview = lazyWithRetry(
+  () => import("./pages/Dashboard/SupplierProductsReview"),
+  "SupplierProductsReview",
+);
+const SupplierOrdersAdmin = lazyWithRetry(
+  () => import("./pages/Dashboard/SupplierOrdersAdmin"),
+  "SupplierOrdersAdmin",
+);
+
+// بوابة الموردين — مسارات منفصلة تماماً عن المتجر ولوحة التحكم
+const SupplierLayout = lazyWithRetry(
+  () => import("./components/SupplierLayout/SupplierLayout"),
+  "SupplierLayout",
+);
+const SupplierLogin = lazyWithRetry(
+  () => import("./pages/Supplier/SupplierLogin"),
+  "SupplierLogin",
+);
+const SupplierHome = lazyWithRetry(
+  () => import("./pages/Supplier/SupplierHome"),
+  "SupplierHome",
+);
+const SupplierProducts = lazyWithRetry(
+  () => import("./pages/Supplier/SupplierProducts"),
+  "SupplierProducts",
+);
+const SupplierOrders = lazyWithRetry(
+  () => import("./pages/Supplier/SupplierOrders"),
+  "SupplierOrders",
+);
+const SupplierProfile = lazyWithRetry(
+  () => import("./pages/Supplier/SupplierProfile"),
+  "SupplierProfile",
+);
+const SupplierPayouts = lazyWithRetry(
+  () => import("./pages/Supplier/SupplierPayouts"),
+  "SupplierPayouts",
+);
 
 // Hooks
 import useScrollReveal from "./hooks/useScrollReveal";
@@ -296,6 +342,20 @@ const App: React.FC = () => {
           <Route path="yakkyofy-orders" element={<YakkyofyOrders />} />
           <Route path="yakkyofy-settings" element={<YakkyofySettings />} />
           <Route path="m5azn-settings" element={<M5aznSettings />} />
+          <Route path="suppliers" element={<Suppliers />} />
+          <Route path="suppliers/:id" element={<SupplierDetail />} />
+          <Route path="supplier-products" element={<SupplierProductsReview />} />
+          <Route path="supplier-orders" element={<SupplierOrdersAdmin />} />
+        </Route>
+
+        {/* بوابة الموردين */}
+        <Route path="/supplier/login" element={<SupplierLogin />} />
+        <Route path="/supplier" element={<SupplierLayout />}>
+          <Route index element={<SupplierHome />} />
+          <Route path="products" element={<SupplierProducts />} />
+          <Route path="orders" element={<SupplierOrders />} />
+          <Route path="payouts" element={<SupplierPayouts />} />
+          <Route path="profile" element={<SupplierProfile />} />
         </Route>
 
         {/* Store Routes */}

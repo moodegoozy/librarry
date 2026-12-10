@@ -12,6 +12,41 @@ import { randomBytes, createHash } from "crypto";
 
 admin.initializeApp();
 
+// مؤقت — استيراد منتجات مورد دفعةً واحدة، يُحذف فور انتهاء الاستيراد
+
+// ==================== بوابة الموردين ====================
+export {
+  supplierApply,
+  supplierSetStatus,
+  supplierImportProduct,
+  supplierRejectProduct,
+  supplierRouteOrder,
+  supplierRegisterReturn,
+  supplierDecideCancel,
+  supplierCreatePayout,
+  onSupplierOrderUpdated,
+  onSupplierProductStockChanged,
+  onStoreProductStockChanged,
+} from "./suppliers";
+import { routeOrderToSuppliers, shouldRouteToSuppliers } from "./suppliers";
+
+// ==================== بوابة نيوليب ====================
+export {
+  neoleapSaveSettings,
+  neoleapGetSettings,
+  neoleapTestConnection,
+  neoleapCreatePayment,
+  neoleapCallback,
+  neoleapDetectCipher,
+} from "./neoleap";
+
+// ==================== مساعد لوحة التحكم ====================
+export {
+  assistantChat,
+  assistantGetSettings,
+  assistantSaveSettings,
+} from "./assistant";
+
 // ==================== WooCommerce-compatible REST API (m5azn) ====================
 // Re-export the public HTTP function for m5azn / WooCommerce REST clients
 export { wcApi } from "./wooCommerceApi";
@@ -1395,6 +1430,17 @@ export const onOrderCreated = functions.firestore
       console.error(`فشل إخطار مخازن بالطلب ${orderId}:`, error);
     }
 
+    // ===== توجيه أصناف الموردين لبوابتهم =====
+    // الدفع عند الاستلام يصل المورد فوراً؛ بقية الطرق تنتظر تأكيد الدفع
+    // في onOrderUpdated. الفشل هنا لا يُفشل الطلب.
+    try {
+      if (shouldRouteToSuppliers(order)) {
+        await routeOrderToSuppliers(orderId, order);
+      }
+    } catch (error) {
+      console.error(`فشل توجيه الطلب ${orderId} للموردين:`, error);
+    }
+
     // ===== 2. التحقق من إعدادات CJ وإرسال الطلب تلقائياً =====
     const settingsDoc = await admin
       .firestore()
@@ -1641,6 +1687,21 @@ export const onOrderUpdated = functions.firestore
     const before = change.before.data();
     const after = change.after.data();
     const orderId = context.params.orderId;
+
+    // ===== توجيه الطلب للموردين عند تأكيد الدفع =====
+    // يسبق فحص الحالة: تأكيد الدفع يغيّر paymentStatus وحده أحياناً،
+    // وهو اللحظة التي يصبح فيها الطلب جاهزاً للتجهيز.
+    try {
+      if (
+        !after.supplierRouted &&
+        shouldRouteToSuppliers(after) &&
+        !shouldRouteToSuppliers(before)
+      ) {
+        await routeOrderToSuppliers(orderId, after);
+      }
+    } catch (error) {
+      console.error(`فشل توجيه الطلب ${orderId} للموردين:`, error);
+    }
 
     // التحقق من تغيير الحالة
     if (before.status === after.status) {

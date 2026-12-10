@@ -29,6 +29,11 @@ import {
   getTapSettings,
 } from "../../services/tap";
 import {
+  getNeoleapSettings,
+  saveNeoleapSettings,
+  testNeoleapConnection,
+} from "../../services/neoleap";
+import {
   translateProducts,
   getTranslateSettings,
   saveTranslateSettings,
@@ -123,6 +128,26 @@ const Settings: React.FC = () => {
     isLive: false,
   });
 
+  // نيوليب — المفاتيح تُحفظ في settings/neoleap ولا تعود للمتصفح إلا مُقنّعة
+  const [neoleapSettings, setNeoleapSettings] = useState({
+    tranportalId: "",
+    tranportalPassword: "",
+    resourceKey: "",
+    terminalId: "",
+    hostedUrl: "https://securepayments.neoleap.com.sa/pg/payment/hosted.htm",
+    cipherMode: "aes-256-raw",
+    enabled: false,
+  });
+  const [neoleapSaved, setNeoleapSaved] = useState({
+    configured: false,
+    callbackUrl: "",
+  });
+  const [neoleapLoading, setNeoleapLoading] = useState(false);
+  const [neoleapStatus, setNeoleapStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
   // الترجمة الذكية
   const [aiSettings, setAiSettings] = useState({ apiKey: "" });
   const [aiSaved, setAiSaved] = useState({
@@ -189,6 +214,24 @@ const Settings: React.FC = () => {
         });
       } catch (error) {
         console.error("Error fetching Tap settings:", error);
+      }
+
+      try {
+        const neoleap = await getNeoleapSettings();
+        setNeoleapSettings((prev) => ({
+          ...prev,
+          tranportalId: neoleap.tranportalId || "",
+          terminalId: neoleap.terminalId || "",
+          hostedUrl: neoleap.hostedUrl || prev.hostedUrl,
+          cipherMode: neoleap.cipherMode || prev.cipherMode,
+          enabled: !!neoleap.enabled,
+        }));
+        setNeoleapSaved({
+          configured: !!neoleap.configured,
+          callbackUrl: neoleap.callbackUrl || "",
+        });
+      } catch (error) {
+        console.error("Error fetching NeoLeap settings:", error);
       }
 
       try {
@@ -410,6 +453,69 @@ const Settings: React.FC = () => {
   };
 
   // اختبار وحفظ إعدادات تاب
+  const handleSaveNeoleap = async () => {
+    setNeoleapLoading(true);
+    setNeoleapStatus(null);
+
+    try {
+      // الحقول الفارغة لا تُرسل: الخادم يُبقي المحفوظ كما هو
+      await saveNeoleapSettings({
+        ...(neoleapSettings.tranportalId
+          ? { tranportalId: neoleapSettings.tranportalId }
+          : {}),
+        ...(neoleapSettings.tranportalPassword
+          ? { tranportalPassword: neoleapSettings.tranportalPassword }
+          : {}),
+        ...(neoleapSettings.resourceKey
+          ? { resourceKey: neoleapSettings.resourceKey }
+          : {}),
+        ...(neoleapSettings.terminalId
+          ? { terminalId: neoleapSettings.terminalId }
+          : {}),
+        ...(neoleapSettings.hostedUrl
+          ? { hostedUrl: neoleapSettings.hostedUrl }
+          : {}),
+        cipherMode: neoleapSettings.cipherMode,
+        enabled: neoleapSettings.enabled,
+      });
+
+      // لا نحتفظ بالقيم الحساسة في الذاكرة بعد الحفظ
+      setNeoleapSettings((prev) => ({
+        ...prev,
+        tranportalPassword: "",
+        resourceKey: "",
+      }));
+      setNeoleapSaved((prev) => ({ ...prev, configured: true }));
+      setNeoleapStatus({ ok: true, message: "✓ حفظنا إعدادات نيوليب" });
+    } catch (error) {
+      setNeoleapStatus({
+        ok: false,
+        message:
+          (error as { message?: string }).message || "تعذّر حفظ الإعدادات",
+      });
+    } finally {
+      setNeoleapLoading(false);
+    }
+  };
+
+  const handleTestNeoleap = async () => {
+    setNeoleapLoading(true);
+    setNeoleapStatus(null);
+
+    try {
+      const result = await testNeoleapConnection();
+      setNeoleapStatus({ ok: result.ok, message: result.message });
+    } catch (error) {
+      setNeoleapStatus({
+        ok: false,
+        message:
+          (error as { message?: string }).message || "فشل اختبار الاتصال",
+      });
+    } finally {
+      setNeoleapLoading(false);
+    }
+  };
+
   const handleTestTap = async () => {
     // إن كان هناك مفتاح محفوظ، نختبره دون الحاجة لإعادة كتابته
     if (!tapSettings.secretKey && !tapSaved.hasSecretKey) {
@@ -1171,6 +1277,202 @@ const Settings: React.FC = () => {
                   </div>
                   {tapSettings.isConnected && (
                     <p className="success-text">✓ متصل بتاب</p>
+                  )}
+                </div>
+
+                {/* NeoLeap Settings */}
+                <div className="settings-section">
+                  <h3>
+                    <CreditCard size={20} />
+                    إعدادات نيوليب (NeoLeap)
+                  </h3>
+                  <p className="section-hint">
+                    بيانات الربط من إيميل التفعيل. تُحفظ في مستند محمي لا يقرأه
+                    إلا الأدمن، ولا تظهر في كود الموقع.
+                    <br />
+                    <strong>مهم:</strong> نيوليب تحجب أي عنوان IP غير مُسجَّل
+                    لديها، فلازم ترسل لهم عنوان الخادم ليعمل الربط.
+                  </p>
+
+                  <div className="form-group">
+                    <label>Tranportal ID</label>
+                    <input
+                      type="text"
+                      value={neoleapSettings.tranportalId}
+                      onChange={(e) =>
+                        setNeoleapSettings((prev) => ({
+                          ...prev,
+                          tranportalId: e.target.value.trim(),
+                        }))
+                      }
+                      placeholder="مثال: 3wmWx71V3Yf8nTH"
+                      dir="ltr"
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label>Tranportal Password</label>
+                    <input
+                      type="password"
+                      value={neoleapSettings.tranportalPassword}
+                      onChange={(e) =>
+                        setNeoleapSettings((prev) => ({
+                          ...prev,
+                          tranportalPassword: e.target.value,
+                        }))
+                      }
+                      placeholder={
+                        neoleapSaved.configured
+                          ? "محفوظة — اتركها فارغة للإبقاء عليها"
+                          : "كلمة مرور البوابة"
+                      }
+                      dir="ltr"
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label>Terminal Resource Key</label>
+                    <input
+                      type="password"
+                      value={neoleapSettings.resourceKey}
+                      onChange={(e) =>
+                        setNeoleapSettings((prev) => ({
+                          ...prev,
+                          resourceKey: e.target.value.trim(),
+                        }))
+                      }
+                      placeholder={
+                        neoleapSaved.configured
+                          ? "محفوظ — اتركه فارغاً للإبقاء عليه"
+                          : "مفتاح التشفير من نيوليب"
+                      }
+                      dir="ltr"
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label>معرّف الجهاز (Terminal ID)</label>
+                    <input
+                      type="text"
+                      value={neoleapSettings.terminalId}
+                      onChange={(e) =>
+                        setNeoleapSettings((prev) => ({
+                          ...prev,
+                          terminalId: e.target.value.trim(),
+                        }))
+                      }
+                      placeholder="مثال: PG540700"
+                      dir="ltr"
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label>رابط صفحة الدفع (Hosted URL)</label>
+                    <input
+                      type="text"
+                      value={neoleapSettings.hostedUrl}
+                      onChange={(e) =>
+                        setNeoleapSettings((prev) => ({
+                          ...prev,
+                          hostedUrl: e.target.value.trim(),
+                        }))
+                      }
+                      dir="ltr"
+                    />
+                    <small style={{ display: "block", marginTop: "6px" }}>
+                      بيئة الاختبار والبيئة الحقيقية يختلفان في هذا الرابط —
+                      بدّله عند الانتقال للإنتاج.
+                    </small>
+                  </div>
+
+                  <div className="form-group">
+                    <label>وضع التشفير</label>
+                    <select
+                      value={neoleapSettings.cipherMode}
+                      onChange={(e) =>
+                        setNeoleapSettings((prev) => ({
+                          ...prev,
+                          cipherMode: e.target.value,
+                        }))
+                      }
+                      dir="ltr"
+                    >
+                      <option value="aes-256-raw">AES-256 (المفتاح كما هو)</option>
+                      <option value="aes-128-hex">AES-128 (مفتاح سداسي)</option>
+                      <option value="aes-128-raw">AES-128 (أول ١٦ محرفاً)</option>
+                    </select>
+                    <small style={{ display: "block", marginTop: "6px" }}>
+                      حدّده حسب دليل الربط الرسمي. لو فشل الدفع برسالة بيانات
+                      غير صالحة، جرّب الوضع الآخر.
+                    </small>
+                  </div>
+
+                  <div className="form-group">
+                    <label>عنوان استقبال النتيجة (سجّله لدى نيوليب)</label>
+                    <input
+                      type="text"
+                      value={neoleapSaved.callbackUrl}
+                      readOnly
+                      dir="ltr"
+                      onFocus={(e) => e.currentTarget.select()}
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={neoleapSettings.enabled}
+                        onChange={(e) =>
+                          setNeoleapSettings((prev) => ({
+                            ...prev,
+                            enabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>
+                        إظهار نيوليب كوسيلة دفع للعملاء في صفحة الدفع
+                      </span>
+                    </label>
+                    <small style={{ display: "block", marginTop: "6px" }}>
+                      لا تفعّلها قبل نجاح أول عملية اختبارية — تاب يبقى شغّالاً
+                      حتى ذلك الحين.
+                    </small>
+                  </div>
+
+                  <div className="tabby-actions">
+                    <button
+                      className="btn btn-outline"
+                      onClick={handleTestNeoleap}
+                      disabled={neoleapLoading}
+                    >
+                      {neoleapLoading ? (
+                        <Loader className="spinner" size={16} />
+                      ) : (
+                        "اختبار الاتصال"
+                      )}
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      onClick={handleSaveNeoleap}
+                      disabled={neoleapLoading}
+                    >
+                      {neoleapLoading ? (
+                        <Loader className="spinner" size={16} />
+                      ) : (
+                        "حفظ الإعدادات"
+                      )}
+                    </button>
+                  </div>
+
+                  {neoleapStatus && (
+                    <p
+                      className={
+                        neoleapStatus.ok ? "success-text" : "error-text"
+                      }
+                    >
+                      {neoleapStatus.message}
+                    </p>
                   )}
                 </div>
 

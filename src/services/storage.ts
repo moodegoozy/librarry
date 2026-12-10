@@ -21,6 +21,9 @@ export const uploadImage = async (
   // Upload the file
   const snapshot = await uploadBytes(storageRef, file, {
     contentType: file.type,
+    // اسم الملف يحمل الوقت فلا يُعاد استخدام المسار — آمن أن تُخزَّن للأبد.
+    // بدون هذا تُخدَم الصور بـ max-age=0 فتُحمَّل من جديد في كل زيارة.
+    cacheControl: "public, max-age=31536000, immutable",
   });
 
   // Get and return the download URL

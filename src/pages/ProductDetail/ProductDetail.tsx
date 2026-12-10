@@ -24,6 +24,7 @@ import { resolveCategory } from "../../utils/shipping";
 import type { Product } from "../../types";
 import ProductCard from "../../components/ProductCard/ProductCard";
 import BuyNowModal from "../../components/BuyNowModal/BuyNowModal";
+import { PLACEHOLDER_IMAGE, handleImageError } from "../../utils/productImage";
 import "./ProductDetail.css";
 
 // تحويل HTML إلى نص عادي
@@ -316,7 +317,8 @@ const ProductDetail: React.FC = () => {
               )}
               {product.featured && <span className="featured-badge">مميز</span>}
               <img
-                src={displayImages[selectedImage] || "/placeholder.jpg"}
+                src={displayImages[selectedImage] || PLACEHOLDER_IMAGE}
+                onError={handleImageError}
                 alt={product.name}
                 // الصورة الرئيسية هي أكبر عنصر مرئي — نُحمّلها فوراً
                 // بأولوية عالية بدل تأجيلها

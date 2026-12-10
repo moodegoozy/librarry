@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import {
   MapPin,
@@ -27,6 +27,7 @@ import {
   getTapChargeStatus,
   getTapPublicKey,
 } from "../../services/tap";
+import { createNeoleapPayment } from "../../services/neoleap";
 import Header from "../../components/Header/Header";
 import Footer from "../../components/Footer/Footer";
 import PhoneAuth from "../../components/PhoneAuth/PhoneAuth";
@@ -35,6 +36,7 @@ import TapCardForm, {
 } from "../../components/TapCardForm/TapCardForm";
 import TapApplePay from "../../components/TapApplePay/TapApplePay";
 import TapPaymentModal from "../../components/TapPaymentModal/TapPaymentModal";
+import tabbyLogo from "../../assets/payments/tabby.svg";
 import "./Checkout.css";
 
 /**
@@ -101,20 +103,39 @@ const Checkout: React.FC = () => {
   // نافذة الدفع المُضمّنة (بدل التحويل لصفحة خارجية)
   const [tapModalUrl, setTapModalUrl] = useState<string | null>(null);
   const tapOrderRefRef = useRef<string | null>(null);
-  const isSubmitting = loading || tamaraProcessing || tabbyProcessing || tapProcessing;
+  // نيوليب تبقى مخفية حتى تُفعَّل من لوحة التحكم، فلا تظهر للعملاء قبل
+  // التأكد من نجاح أول عملية حقيقية عليها.
+  const [neoleapEnabled, setNeoleapEnabled] = useState(false);
+  const [neoleapProcessing, setNeoleapProcessing] = useState(false);
+  const [paidWithNeoleap, setPaidWithNeoleap] = useState(false);
+  const isSubmitting =
+    loading ||
+    tamaraProcessing ||
+    tabbyProcessing ||
+    tapProcessing ||
+    neoleapProcessing;
   const [shippingSettings, setShippingSettings] = useState<ShippingSettings>({
     freeShippingThreshold: 200,
     defaultShippingCost: 25,
     enableFreeShipping: true,
     estimatedDays: "3-5",
   });
-  const [paymentMethods] = useState<PaymentMethod[]>([
-    { id: "cash", name: "الدفع عند الاستلام", enabled: true },
-    { id: "bank", name: "التحويل البنكي", enabled: true },
-    { id: "tamara", name: "تمارا - قسّمها على 3", enabled: true },
-    { id: "tabby", name: "تابي - قسّمها على 4", enabled: true },
-    { id: "tap", name: "مدى / بطاقة / محفظة (تاب)", enabled: true },
-  ]);
+
+  const paymentMethods = useMemo<PaymentMethod[]>(
+    () => [
+      { id: "cash", name: "الدفع عند الاستلام", enabled: true },
+      { id: "bank", name: "التحويل البنكي", enabled: true },
+      { id: "tamara", name: "تمارا - قسّمها على 3", enabled: true },
+      { id: "tabby", name: "تابي - قسّمها على 4", enabled: true },
+      { id: "tap", name: "مدى / بطاقة / محفظة (تاب)", enabled: true },
+      {
+        id: "neoleap",
+        name: "مدى / بطاقة ائتمانية (نيوليب)",
+        enabled: neoleapEnabled,
+      },
+    ],
+    [neoleapEnabled],
+  );
   const [bankSettings, setBankSettings] = useState({
     bankName: "",
     accountName: "",
@@ -149,6 +170,10 @@ const Checkout: React.FC = () => {
           if (settings.bank) {
             setBankSettings(settings.bank);
           }
+          // مفاتيح نيوليب محفوظة في مستند محمي؛ هنا نقرأ حالة التفعيل فقط
+          const payments = (settings as { payments?: { neoleapEnabled?: boolean } })
+            .payments;
+          setNeoleapEnabled(payments?.neoleapEnabled === true);
           // نتجاهل إعدادات الدفع من Firestore ونستخدم الافتراضية مع البطاقة مفعّلة
           // لأن Firestore فيه بيانات قديمة
         }
@@ -377,6 +402,31 @@ const Checkout: React.FC = () => {
     };
 
     handleTapCallback();
+  }, [searchParams, clearCart, navigate]);
+
+  // التعامل مع العودة من نيوليب — الخادم أنشأ الطلب مسبقاً بعد تأكيد الدفع،
+  // فنكتفي هنا بإبلاغ العميل وتفريغ السلة.
+  const neoleapProcessedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const status = searchParams.get("neoleap");
+    const reference = searchParams.get("ref") || "";
+    if (!status) return;
+
+    if (neoleapProcessedRef.current === `${status}:${reference}`) return;
+    neoleapProcessedRef.current = `${status}:${reference}`;
+
+    if (status === "success") {
+      setOrderPlaced(true);
+      setPaidWithNeoleap(true);
+      setCompletedOrderId(reference || null);
+      clearCart();
+      alert("تم الدفع بنجاح ✓");
+      navigate("/account?tab=orders", { replace: true });
+      return;
+    }
+
+    alert("لم تكتمل عملية الدفع. لم يُخصم أي مبلغ، وتقدر تحاول مرة أخرى.");
+    navigate("/checkout", { replace: true });
   }, [searchParams, clearCart, navigate]);
 
   // التحقق من تسجيل الدخول — لا نُحوّل إذا زائر، نعرض له OTP
@@ -908,9 +958,89 @@ const Checkout: React.FC = () => {
     }
   };
 
+  /**
+   * الدفع عبر نيوليب: نحفظ بيانات الطلب في الخادم ثم نحوّل العميل لصفحة
+   * البوابة. الطلب نفسه لا يُنشأ هنا — الخادم ينشئه بعد تأكيد الدفع.
+   */
+  const handleNeoleapPayment = async () => {
+    if (!user) {
+      navigate("/login");
+      return;
+    }
+
+    if (isSubmitting) return;
+
+    setNeoleapProcessing(true);
+
+    try {
+      const stockErrors = await findStockErrors(cart);
+      if (stockErrors.length > 0) {
+        alert(
+          "بعض المنتجات غير متوفرة بالكمية المطلوبة:\n" + stockErrors.join("\n"),
+        );
+        setNeoleapProcessing(false);
+        return;
+      }
+
+      const orderReference = generateOrderId();
+
+      const orderDataToSave = {
+        customer: formData.fullName,
+        email: user.email,
+        phone: formData.phone,
+        items: cart.map((item) => ({
+          productId: item.product.id,
+          name: item.product.name,
+          quantity: item.quantity,
+          price: item.product.price,
+          image: item.product.images[0] || "",
+        })),
+        total,
+        subtotal,
+        shippingCost: shipping,
+        status: "pending" as const,
+        shippingAddress: `${formData.city}، ${formData.district}، ${formData.street}${formData.building ? `، مبنى ${formData.building}` : ""}${formData.nationalAddress ? `، العنوان الوطني: ${formData.nationalAddress}` : ""}`,
+        address: {
+          fullName: formData.fullName,
+          phone: formData.phone,
+          city: formData.city,
+          district: formData.district,
+          street: formData.street,
+          building: formData.building,
+          nationalAddress: formData.nationalAddress,
+        },
+        notes: formData.notes,
+      };
+
+      const result = await createNeoleapPayment({
+        amount: total,
+        orderReference,
+        orderData: orderDataToSave,
+        customerName: formData.fullName,
+        customerEmail: user.email,
+        description: `طلب من جبوري للإلكترونيات #${orderReference}`,
+      });
+
+      // صفحة البوابة تفتح كصفحة كاملة (متطلب 3D Secure)
+      window.location.href = result.redirectUrl;
+    } catch (error) {
+      console.error("Error creating Neoleap payment:", error);
+      const message =
+        (error as { message?: string }).message ||
+        "تعذّر بدء الدفع. حاول مرة أخرى.";
+      alert(message);
+      setNeoleapProcessing(false);
+    }
+  };
+
   const handleSubmitOrder = async () => {
     if (!user) {
       navigate("/login");
+      return;
+    }
+
+    if (formData.paymentMethod === "neoleap") {
+      await handleNeoleapPayment();
       return;
     }
 
@@ -1198,6 +1328,7 @@ const Checkout: React.FC = () => {
                           }
                           placeholder="أي تعليمات خاصة للتوصيل..."
                           rows={3}
+                          maxLength={500}
                         />
                       </div>
                     </div>
@@ -1257,13 +1388,12 @@ const Checkout: React.FC = () => {
                                   />
                                 )}
                                 {method.id === "tabby" && (
-                                  <svg className="tabby-badge" viewBox="0 0 560 180" xmlns="http://www.w3.org/2000/svg">
-                                    <path fill="#3BFFC0" d="M77.6 137.9c42.4 0 76.9-30.8 76.9-68.9S120 0 77.6 0 .8 30.8.8 69s34.4 68.9 76.8 68.9z"/>
-                                    <path fill="#292929" d="M103.6 69c0 14.3-11.6 25.9-25.9 25.9S51.8 83.3 51.8 69s11.6-25.9 25.9-25.9 25.9 11.6 25.9 25.9z"/>
-                                    <path fill="#292929" d="M207.4 27.6v17.3h-21.6v73.8h-20.5V44.9h-21.5V27.6h63.6zm54.6 0h20.5v91.1h-20.5v-5.1c-5.8 4.5-13.2 7.1-21.3 7.1-20.7 0-37.5-18.8-37.5-42s16.8-42 37.5-42c8.1 0 15.5 2.6 21.3 7.1v-16.2zm0 59.1c0-13.8-9.4-25-21-25s-21 11.2-21 25 9.4 25 21 25 21-11.2 21-25zm78.5-50.1c20.7 0 37.5 18.8 37.5 42s-16.8 42-37.5 42c-8.1 0-15.5-2.6-21.3-7.1v44.2h-20.5V27.6h20.5v5.1c5.8-4.5 13.2-7.1 21.3-7.1zm-4.3 67c11.6 0 21-11.2 21-25s-9.4-25-21-25-21 11.2-21 25 9.4 25 21 25zm87.8-67c20.7 0 37.5 18.8 37.5 42s-16.8 42-37.5 42c-8.1 0-15.5-2.6-21.3-7.1v44.2h-20.5V27.6h20.5v5.1c5.8-4.5 13.2-7.1 21.3-7.1zm-4.3 67c11.6 0 21-11.2 21-25s-9.4-25-21-25-21 11.2-21 25 9.4 25 21 25zm51.8-76.1h20.5l23.8 54.1 23.8-54.1h22.1l-56.5 126h-22.1l21.2-47.7-32.8-78.3z"/>
-                                  </svg>
+                                  <img src={tabbyLogo} alt="Tabby" className="tabby-badge" />
                                 )}
                                 {method.id === "tap" && (
+                                  <CreditCard size={24} />
+                                )}
+                                {method.id === "neoleap" && (
                                   <CreditCard size={24} />
                                 )}
                                 <div>
@@ -1282,6 +1412,9 @@ const Checkout: React.FC = () => {
                                   )}
                                   {method.id === "tap" && (
                                     <span>مدى، فيزا، ماستركارد، أمريكان إكسبريس، آبل باي والمزيد</span>
+                                  )}
+                                  {method.id === "neoleap" && (
+                                    <span>مدى، فيزا، ماستركارد — تحويل آمن لصفحة البنك</span>
                                   )}
                                 </div>
                               </div>
@@ -1389,11 +1522,7 @@ const Checkout: React.FC = () => {
                       {formData.paymentMethod === "tabby" && (
                         <div className="tabby-details">
                           <div className="tabby-info">
-                            <svg className="tabby-logo" viewBox="0 0 560 180" xmlns="http://www.w3.org/2000/svg">
-                              <path fill="#3BFFC0" d="M77.6 137.9c42.4 0 76.9-30.8 76.9-68.9S120 0 77.6 0 .8 30.8.8 69s34.4 68.9 76.8 68.9z"/>
-                              <path fill="#292929" d="M103.6 69c0 14.3-11.6 25.9-25.9 25.9S51.8 83.3 51.8 69s11.6-25.9 25.9-25.9 25.9 11.6 25.9 25.9z"/>
-                              <path fill="#292929" d="M207.4 27.6v17.3h-21.6v73.8h-20.5V44.9h-21.5V27.6h63.6zm54.6 0h20.5v91.1h-20.5v-5.1c-5.8 4.5-13.2 7.1-21.3 7.1-20.7 0-37.5-18.8-37.5-42s16.8-42 37.5-42c8.1 0 15.5 2.6 21.3 7.1v-16.2zm0 59.1c0-13.8-9.4-25-21-25s-21 11.2-21 25 9.4 25 21 25 21-11.2 21-25zm78.5-50.1c20.7 0 37.5 18.8 37.5 42s-16.8 42-37.5 42c-8.1 0-15.5-2.6-21.3-7.1v44.2h-20.5V27.6h20.5v5.1c5.8-4.5 13.2-7.1 21.3-7.1zm-4.3 67c11.6 0 21-11.2 21-25s-9.4-25-21-25-21 11.2-21 25 9.4 25 21 25zm87.8-67c20.7 0 37.5 18.8 37.5 42s-16.8 42-37.5 42c-8.1 0-15.5-2.6-21.3-7.1v44.2h-20.5V27.6h20.5v5.1c5.8-4.5 13.2-7.1 21.3-7.1zm-4.3 67c11.6 0 21-11.2 21-25s-9.4-25-21-25-21 11.2-21 25 9.4 25 21 25zm51.8-76.1h20.5l23.8 54.1 23.8-54.1h22.1l-56.5 126h-22.1l21.2-47.7-32.8-78.3z"/>
-                            </svg>
+                            <img src={tabbyLogo} alt="Tabby" className="tabby-logo" />
                             <h4>قسّمها على 4 دفعات بدون فوائد</h4>
                             <div className="tabby-installments">
                               <div className="installment">
@@ -1621,10 +1750,16 @@ const Checkout: React.FC = () => {
               {paidWithTabby && (
                 <div className="payment-success-badge tabby-success">
                   <img
-                    src="https://checkout.tabby.ai/tabby-badge.png"
+                    src={tabbyLogo}
                     alt="Tabby"
                   />
                   <span>تم الدفع بنجاح عبر تابي ✓</span>
+                </div>
+              )}
+              {paidWithNeoleap && (
+                <div className="payment-success-badge tap-success">
+                  <CreditCard size={20} />
+                  <span>تم الدفع بنجاح عبر نيوليب ✓</span>
                 </div>
               )}
               {paidWithTap && (

@@ -4,6 +4,7 @@ import { X, Zap } from "lucide-react";
 import type { Product } from "../../types";
 import { useStore } from "../../store/useStore";
 import PhoneAuth from "../PhoneAuth/PhoneAuth";
+import { PLACEHOLDER_IMAGE, handleImageError } from "../../utils/productImage";
 import "./BuyNowModal.css";
 
 /**
@@ -109,7 +110,8 @@ const BuyNowModal: React.FC<BuyNowModalProps> = ({
         {/* ملخص المنتج */}
         <div className="buynow-product">
           <img
-            src={(images && images[0]) || product.images?.[0] || "/placeholder.jpg"}
+            src={(images && images[0]) || product.images?.[0] || PLACEHOLDER_IMAGE}
+            onError={handleImageError}
             alt={product.name}
           />
           <div className="buynow-product-info">

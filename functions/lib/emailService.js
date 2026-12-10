@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sendOrderStatusUpdateEmail = exports.sendOrderConfirmationEmail = void 0;
+exports.sendSupplierPayoutEmail = exports.sendSupplierProductDecisionEmail = exports.sendSupplierAccountStatusEmail = exports.sendSupplierNewOrderEmail = exports.sendOrderStatusUpdateEmail = exports.sendOrderConfirmationEmail = void 0;
 const nodemailer = __importStar(require("nodemailer"));
 const admin = __importStar(require("firebase-admin"));
 // Get email settings from Firestore
@@ -485,4 +485,270 @@ const sendOrderStatusUpdateEmail = async (order) => {
     }
 };
 exports.sendOrderStatusUpdateEmail = sendOrderStatusUpdateEmail;
+/**
+ * إشعار المورد بطلب جديد وصله. بيانات العميل تُرسل فقط لمن يشحن مباشرة —
+ * المورد الذي يجهّز فقط لا يحتاجها ولا يراها.
+ */
+const sendSupplierNewOrderEmail = async (payload) => {
+    try {
+        const settings = await getEmailSettings();
+        if (!settings) {
+            console.log("Email settings not configured - supplier email skipped");
+            return { success: true, skipped: true };
+        }
+        const transporter = nodemailer.createTransport({
+            host: settings.smtpHost,
+            port: settings.smtpPort,
+            secure: settings.smtpPort === 465,
+            auth: { user: settings.smtpUser, pass: settings.smtpPassword },
+        });
+        const itemsHtml = payload.items
+            .map((item) => `
+        <tr>
+          <td style="padding: 12px; border-bottom: 1px solid rgba(0,0,0,0.06);">${item.name}</td>
+          <td style="padding: 12px; border-bottom: 1px solid rgba(0,0,0,0.06); text-align: center;">${item.quantity}</td>
+          <td style="padding: 12px; border-bottom: 1px solid rgba(0,0,0,0.06); text-align: left;">${formatPrice(item.supplierPrice * item.quantity)} ر.س</td>
+        </tr>`)
+            .join("");
+        const customerHtml = payload.customer
+            ? `
+      <div style="background: #f8fafc; border-radius: 12px; padding: 20px; margin-top: 20px;">
+        <p style="margin: 0 0 10px 0; color: #0c2340; font-weight: 700;">بيانات الشحن</p>
+        <p style="margin: 4px 0; color: #334155; font-size: 14px;">${payload.customer.name} — ${payload.customer.phone}</p>
+        <p style="margin: 4px 0; color: #334155; font-size: 14px;">${[
+                payload.customer.city,
+                payload.customer.district,
+                payload.customer.street,
+                payload.customer.building,
+            ]
+                .filter(Boolean)
+                .join("، ")}</p>
+        ${payload.customer.nationalAddress
+                ? `<p style="margin: 4px 0; color: #64748b; font-size: 13px;">العنوان الوطني: ${payload.customer.nationalAddress}</p>`
+                : ""}
+      </div>`
+            : `
+      <div style="background: #fff7ed; border-radius: 12px; padding: 16px; margin-top: 20px;">
+        <p style="margin: 0; color: #9a3412; font-size: 14px;">جهّز الطلب فقط — الشحن يتم من المتجر، وبيانات العميل غير مطلوبة.</p>
+      </div>`;
+        const htmlContent = `
+<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:Tajawal,Arial,sans-serif;">
+  <div style="max-width:600px;margin:0 auto;background:#fff;">
+    <div style="background:linear-gradient(160deg,#123a6b,#0c2340);padding:30px;text-align:center;">
+      <h1 style="color:#fff;margin:0;font-size:22px;">طلب جديد</h1>
+      <p style="color:rgba(255,255,255,0.7);margin:8px 0 0 0;font-size:14px;">طلب #${payload.orderId
+            .slice(-8)
+            .toUpperCase()}</p>
+    </div>
+    <div style="padding:30px;">
+      <p style="color:#334155;margin:0 0 20px 0;font-size:15px;">مرحباً ${payload.supplierName}، وصلك طلب جديد من متجر جبوري.</p>
+      <table style="width:100%;border-collapse:collapse;font-size:14px;">
+        <thead>
+          <tr style="background:#f8fafc;">
+            <th style="padding:12px;text-align:right;color:#64748b;">المنتج</th>
+            <th style="padding:12px;text-align:center;color:#64748b;">الكمية</th>
+            <th style="padding:12px;text-align:left;color:#64748b;">المستحق</th>
+          </tr>
+        </thead>
+        <tbody>${itemsHtml}</tbody>
+      </table>
+      <p style="margin:20px 0 0 0;text-align:left;color:#0c2340;font-weight:700;font-size:16px;">الإجمالي: ${formatPrice(payload.supplierTotal)} ر.س</p>
+      ${customerHtml}
+      <div style="text-align:center;margin-top:28px;">
+        <a href="${payload.portalUrl}" style="display:inline-block;background:#ff6b1a;color:#fff;text-decoration:none;padding:14px 28px;border-radius:12px;font-weight:700;">فتح بوابة الموردين</a>
+      </div>
+    </div>
+    <div style="background:#1e293b;padding:20px;text-align:center;">
+      <p style="color:rgba(255,255,255,0.5);margin:0;font-size:12px;">© ${new Date().getFullYear()} متجر جبوري</p>
+    </div>
+  </div>
+</body>
+</html>`;
+        await transporter.sendMail({
+            from: `"${settings.fromName}" <${settings.fromEmail}>`,
+            to: payload.to,
+            subject: `طلب جديد #${payload.orderId.slice(-8).toUpperCase()} — متجر جبوري`,
+            html: htmlContent,
+        });
+        return { success: true };
+    }
+    catch (error) {
+        console.error("Error sending supplier order email:", error);
+        return {
+            success: false,
+            error: error instanceof Error ? error.message : "Unknown error",
+        };
+    }
+};
+exports.sendSupplierNewOrderEmail = sendSupplierNewOrderEmail;
+/**
+ * قالب موحّد لرسائل بوابة الموردين: ترويسة ملوّنة + محتوى + زر البوابة.
+ * يوفّر تكرار نفس الـ HTML في كل إشعار.
+ */
+const supplierNoticeTemplate = (args) => `
+<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:Tajawal,Arial,sans-serif;">
+  <div style="max-width:600px;margin:0 auto;background:#fff;">
+    <div style="background:${args.accent};padding:30px;text-align:center;">
+      <h1 style="color:#fff;margin:0;font-size:22px;">${args.title}</h1>
+      ${args.subtitle
+    ? `<p style="color:rgba(255,255,255,0.75);margin:8px 0 0 0;font-size:14px;">${args.subtitle}</p>`
+    : ""}
+    </div>
+    <div style="padding:30px;color:#334155;font-size:15px;line-height:1.9;">
+      ${args.body}
+      <div style="text-align:center;margin-top:28px;">
+        <a href="${args.portalUrl}" style="display:inline-block;background:#ff6b1a;color:#fff;text-decoration:none;padding:14px 28px;border-radius:12px;font-weight:700;">${args.cta || "فتح بوابة الموردين"}</a>
+      </div>
+    </div>
+    <div style="background:#1e293b;padding:20px;text-align:center;">
+      <p style="color:rgba(255,255,255,0.5);margin:0;font-size:12px;">© ${new Date().getFullYear()} متجر جبوري</p>
+    </div>
+  </div>
+</body>
+</html>`;
+/** إرسال رسالة بوابة موردين جاهزة — يتكتّم على غياب إعدادات البريد */
+const sendSupplierNotice = async (payload) => {
+    try {
+        const settings = await getEmailSettings();
+        if (!settings) {
+            console.log("Email settings not configured - supplier notice skipped");
+            return { success: true, skipped: true };
+        }
+        const transporter = nodemailer.createTransport({
+            host: settings.smtpHost,
+            port: settings.smtpPort,
+            secure: settings.smtpPort === 465,
+            auth: { user: settings.smtpUser, pass: settings.smtpPassword },
+        });
+        await transporter.sendMail({
+            from: `"${settings.fromName}" <${settings.fromEmail}>`,
+            to: payload.to,
+            subject: payload.subject,
+            html: payload.html,
+        });
+        return { success: true };
+    }
+    catch (error) {
+        console.error("Error sending supplier notice:", error);
+        return {
+            success: false,
+            error: error instanceof Error ? error.message : "Unknown error",
+        };
+    }
+};
+/** اعتماد الحساب أو رفضه أو إيقافه — المورد يحتاج يعرف فوراً */
+const sendSupplierAccountStatusEmail = async (payload) => {
+    const meta = {
+        approved: {
+            title: "تم اعتماد حسابك",
+            accent: "linear-gradient(160deg,#16a34a,#15803d)",
+            body: `<p>مرحباً ${payload.supplierName}، اعتمدنا حسابك في بوابة موردي متجر جبوري.</p>
+             <p>تقدر الآن تضيف منتجاتك وترسلها للمراجعة، وتستقبل الطلبات وتتابع مستحقاتك من البوابة.</p>`,
+            cta: "ابدأ بإضافة منتجاتك",
+        },
+        rejected: {
+            title: "طلب الانضمام مرفوض",
+            accent: "linear-gradient(160deg,#dc2626,#b91c1c)",
+            body: `<p>مرحباً ${payload.supplierName}، راجعنا طلب انضمامك ولم نتمكن من اعتماده حالياً.</p>
+             ${payload.reason ? `<p style="background:#fef2f2;border-radius:12px;padding:14px;color:#991b1b;">السبب: ${payload.reason}</p>` : ""}
+             <p>تقدر ترسل طلباً جديداً بعد معالجة الملاحظات.</p>`,
+            cta: "فتح البوابة",
+        },
+        suspended: {
+            title: "تم إيقاف الحساب",
+            accent: "linear-gradient(160deg,#475569,#334155)",
+            body: `<p>مرحباً ${payload.supplierName}، أُوقف حسابك في بوابة الموردين مؤقتاً.</p>
+             ${payload.reason ? `<p style="background:#f8fafc;border-radius:12px;padding:14px;">${payload.reason}</p>` : ""}
+             <p>طلباتك الحالية تبقى كما هي، ومستحقاتك محفوظة. للتفاصيل تواصل مع إدارة المتجر.</p>`,
+            cta: "فتح البوابة",
+        },
+        pending: {
+            title: "حسابك قيد المراجعة",
+            accent: "linear-gradient(160deg,#f59e0b,#d97706)",
+            body: `<p>مرحباً ${payload.supplierName}، حسابك صار قيد المراجعة. سنبلغك فور صدور القرار.</p>`,
+            cta: "فتح البوابة",
+        },
+    }[payload.status];
+    return sendSupplierNotice({
+        to: payload.to,
+        subject: `${meta.title} — بوابة موردي متجر جبوري`,
+        html: supplierNoticeTemplate({
+            title: meta.title,
+            body: meta.body,
+            accent: meta.accent,
+            portalUrl: payload.portalUrl,
+            cta: meta.cta,
+        }),
+    });
+};
+exports.sendSupplierAccountStatusEmail = sendSupplierAccountStatusEmail;
+/** قرار المراجعة على منتج: عُرض في المتجر أو مرفوض */
+const sendSupplierProductDecisionEmail = async (payload) => {
+    const approved = payload.decision === "imported";
+    return sendSupplierNotice({
+        to: payload.to,
+        subject: approved
+            ? `منتجك «${payload.productName}» معروض في المتجر`
+            : `منتجك «${payload.productName}» يحتاج تعديلاً`,
+        html: supplierNoticeTemplate({
+            title: approved ? "منتجك صار معروضاً" : "منتجك يحتاج تعديلاً",
+            subtitle: payload.productName,
+            accent: approved
+                ? "linear-gradient(160deg,#123a6b,#0c2340)"
+                : "linear-gradient(160deg,#dc2626,#b91c1c)",
+            body: approved
+                ? `<p>مرحباً ${payload.supplierName}، اعتمدنا «${payload.productName}» وصار معروضاً في المتجر${payload.storePrice
+                    ? ` بسعر بيع ${formatPrice(payload.storePrice)} ر.س`
+                    : ""}.</p>
+           <p>تابع مخزونه من البوابة — تحديث الكمية عندك يحدّثها في المتجر مباشرة.</p>`
+                : `<p>مرحباً ${payload.supplierName}، راجعنا «${payload.productName}» ويحتاج تعديلاً قبل العرض.</p>
+           ${payload.reason ? `<p style="background:#fef2f2;border-radius:12px;padding:14px;color:#991b1b;">الملاحظة: ${payload.reason}</p>` : ""}
+           <p>عدّل البيانات من البوابة وأعد إرساله للمراجعة.</p>`,
+            portalUrl: payload.portalUrl,
+            cta: approved ? "عرض منتجاتي" : "تعديل المنتج",
+        }),
+    });
+};
+exports.sendSupplierProductDecisionEmail = sendSupplierProductDecisionEmail;
+/** إشعار تحويل مستحقات — كشف مختصر بما صُرف */
+const sendSupplierPayoutEmail = async (payload) => {
+    const methodLabel = payload.method === "bank"
+        ? "تحويل بنكي"
+        : payload.method === "cash"
+            ? "نقداً"
+            : "طريقة أخرى";
+    const row = (label, value, strong = false) => `
+    <tr>
+      <td style="padding:10px 0;color:#64748b;font-size:14px;">${label}</td>
+      <td style="padding:10px 0;text-align:left;font-size:${strong ? "17px" : "14px"};font-weight:${strong ? "800" : "600"};color:#0c2340;">${value}</td>
+    </tr>`;
+    return sendSupplierNotice({
+        to: payload.to,
+        subject: `تحويل مستحقاتك: ${formatPrice(payload.netAmount)} ر.س — متجر جبوري`,
+        html: supplierNoticeTemplate({
+            title: "حوّلنا مستحقاتك",
+            subtitle: `${payload.ordersCount} طلب`,
+            accent: "linear-gradient(160deg,#16a34a,#15803d)",
+            body: `<p>مرحباً ${payload.supplierName}، صرفنا مستحقاتك عن ${payload.ordersCount} طلب مسلّم.</p>
+        <table style="width:100%;border-collapse:collapse;margin-top:10px;">
+          ${row("إجمالي الطلبات", `${formatPrice(payload.grossAmount)} ر.س`)}
+          ${payload.returnsAmount ? row("مرتجعات مخصومة", `− ${formatPrice(payload.returnsAmount)} ر.س`) : ""}
+          ${payload.adjustment ? row("تسوية", `${payload.adjustment < 0 ? "−" : "+"} ${formatPrice(Math.abs(payload.adjustment))} ر.س`) : ""}
+          ${row("المحوّل", `${formatPrice(payload.netAmount)} ر.س`, true)}
+          ${row("الطريقة", methodLabel)}
+          ${payload.reference ? row("المرجع", payload.reference) : ""}
+        </table>
+        <p style="margin-top:18px;">تفاصيل كل طلب في كشف حسابك داخل البوابة.</p>`,
+            portalUrl: `${payload.portalUrl}/payouts`,
+            cta: "عرض كشف الحساب",
+        }),
+    });
+};
+exports.sendSupplierPayoutEmail = sendSupplierPayoutEmail;
 //# sourceMappingURL=emailService.js.map

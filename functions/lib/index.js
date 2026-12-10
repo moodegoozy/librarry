@@ -33,8 +33,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjHideUnshippableProducts = exports.cjCheckShipping = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.translateProductNamesFree = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = void 0;
-exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetPublicKey = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = void 0;
+exports.cjSyncOrderStatuses = exports.onOrderUpdated = exports.onOrderCreated = exports.cjGetBalance = exports.cjCalculateFreight = exports.cjGetTracking = exports.cjListOrders = exports.cjCompleteStuckOrders = exports.cjPayOrder = exports.cjHideUnshippableProducts = exports.cjCheckShipping = exports.cjDiagnoseProduct = exports.cjConfirmOrder = exports.cjCreateOrder = exports.cjGetCategories = exports.cjImportProducts = exports.translateTestConnection = exports.translateGetSettings = exports.translateSaveSettings = exports.translateProducts = exports.translateProductNamesFree = exports.cjGetProductInventory = exports.cjGetProductVariants = exports.cjGetProductDetail = exports.cjSearchProducts = exports.cjTestConnection = exports.wooSetEnabled = exports.wooGetKeysStatus = exports.wooGenerateKeys = exports.wcApi = exports.assistantSaveSettings = exports.assistantGetSettings = exports.assistantChat = exports.neoleapDetectCipher = exports.neoleapCallback = exports.neoleapCreatePayment = exports.neoleapTestConnection = exports.neoleapGetSettings = exports.neoleapSaveSettings = exports.onStoreProductStockChanged = exports.onSupplierProductStockChanged = exports.onSupplierOrderUpdated = exports.supplierCreatePayout = exports.supplierDecideCancel = exports.supplierRegisterReturn = exports.supplierRouteOrder = exports.supplierRejectProduct = exports.supplierImportProduct = exports.supplierSetStatus = exports.supplierApply = void 0;
+exports.scrapeProductFromUrl = exports.tapTestConnection = exports.tapGetPublicKey = exports.tapGetSettings = exports.tapSaveSettings = exports.tapWebhook = exports.tapGetChargeStatus = exports.tapCreateCharge = exports.tabbyTestConnection = exports.tabbyGetSettings = exports.tabbySaveSettings = exports.tabbyGetPaymentStatus = exports.tabbyCapturePayment = exports.tabbyCreateCheckout = exports.tamaraTestConnection = exports.tamaraGetSettings = exports.tamaraSaveSettings = exports.tamaraAuthorizeOrder = exports.tamaraGetPaymentStatus = exports.tamaraCreateCheckout = exports.paypalGetOrderStatus = exports.paypalCaptureOrder = exports.paypalCreateOrder = exports.cjImageProxy = exports.yakkyofySyncOrderStatuses = exports.yakkyofyGetBalance = exports.yakkyofyGetTracking = exports.yakkyofyListOrders = exports.yakkyofyGetCategories = exports.yakkyofyGetProductVariants = exports.yakkyofyGetProductDetail = exports.yakkyofySearchProducts = exports.yakkyofyGetOrder = exports.yakkyofyCreateOrder = exports.yakkyofySaveSettings = exports.yakkyofyTestConnection = void 0;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const cj = __importStar(require("./cjClient"));
@@ -47,6 +47,34 @@ const amazonScraper_1 = require("./amazonScraper");
 const emailService_1 = require("./emailService");
 const crypto_1 = require("crypto");
 admin.initializeApp();
+// مؤقت — استيراد منتجات مورد دفعةً واحدة، يُحذف فور انتهاء الاستيراد
+// ==================== بوابة الموردين ====================
+var suppliers_1 = require("./suppliers");
+Object.defineProperty(exports, "supplierApply", { enumerable: true, get: function () { return suppliers_1.supplierApply; } });
+Object.defineProperty(exports, "supplierSetStatus", { enumerable: true, get: function () { return suppliers_1.supplierSetStatus; } });
+Object.defineProperty(exports, "supplierImportProduct", { enumerable: true, get: function () { return suppliers_1.supplierImportProduct; } });
+Object.defineProperty(exports, "supplierRejectProduct", { enumerable: true, get: function () { return suppliers_1.supplierRejectProduct; } });
+Object.defineProperty(exports, "supplierRouteOrder", { enumerable: true, get: function () { return suppliers_1.supplierRouteOrder; } });
+Object.defineProperty(exports, "supplierRegisterReturn", { enumerable: true, get: function () { return suppliers_1.supplierRegisterReturn; } });
+Object.defineProperty(exports, "supplierDecideCancel", { enumerable: true, get: function () { return suppliers_1.supplierDecideCancel; } });
+Object.defineProperty(exports, "supplierCreatePayout", { enumerable: true, get: function () { return suppliers_1.supplierCreatePayout; } });
+Object.defineProperty(exports, "onSupplierOrderUpdated", { enumerable: true, get: function () { return suppliers_1.onSupplierOrderUpdated; } });
+Object.defineProperty(exports, "onSupplierProductStockChanged", { enumerable: true, get: function () { return suppliers_1.onSupplierProductStockChanged; } });
+Object.defineProperty(exports, "onStoreProductStockChanged", { enumerable: true, get: function () { return suppliers_1.onStoreProductStockChanged; } });
+const suppliers_2 = require("./suppliers");
+// ==================== بوابة نيوليب ====================
+var neoleap_1 = require("./neoleap");
+Object.defineProperty(exports, "neoleapSaveSettings", { enumerable: true, get: function () { return neoleap_1.neoleapSaveSettings; } });
+Object.defineProperty(exports, "neoleapGetSettings", { enumerable: true, get: function () { return neoleap_1.neoleapGetSettings; } });
+Object.defineProperty(exports, "neoleapTestConnection", { enumerable: true, get: function () { return neoleap_1.neoleapTestConnection; } });
+Object.defineProperty(exports, "neoleapCreatePayment", { enumerable: true, get: function () { return neoleap_1.neoleapCreatePayment; } });
+Object.defineProperty(exports, "neoleapCallback", { enumerable: true, get: function () { return neoleap_1.neoleapCallback; } });
+Object.defineProperty(exports, "neoleapDetectCipher", { enumerable: true, get: function () { return neoleap_1.neoleapDetectCipher; } });
+// ==================== مساعد لوحة التحكم ====================
+var assistant_1 = require("./assistant");
+Object.defineProperty(exports, "assistantChat", { enumerable: true, get: function () { return assistant_1.assistantChat; } });
+Object.defineProperty(exports, "assistantGetSettings", { enumerable: true, get: function () { return assistant_1.assistantGetSettings; } });
+Object.defineProperty(exports, "assistantSaveSettings", { enumerable: true, get: function () { return assistant_1.assistantSaveSettings; } });
 // ==================== WooCommerce-compatible REST API (m5azn) ====================
 // Re-export the public HTTP function for m5azn / WooCommerce REST clients
 var wooCommerceApi_1 = require("./wooCommerceApi");
@@ -1220,6 +1248,17 @@ exports.onOrderCreated = functions.firestore
     catch (error) {
         console.error(`فشل إخطار مخازن بالطلب ${orderId}:`, error);
     }
+    // ===== توجيه أصناف الموردين لبوابتهم =====
+    // الدفع عند الاستلام يصل المورد فوراً؛ بقية الطرق تنتظر تأكيد الدفع
+    // في onOrderUpdated. الفشل هنا لا يُفشل الطلب.
+    try {
+        if ((0, suppliers_2.shouldRouteToSuppliers)(order)) {
+            await (0, suppliers_2.routeOrderToSuppliers)(orderId, order);
+        }
+    }
+    catch (error) {
+        console.error(`فشل توجيه الطلب ${orderId} للموردين:`, error);
+    }
     // ===== 2. التحقق من إعدادات CJ وإرسال الطلب تلقائياً =====
     const settingsDoc = await admin
         .firestore()
@@ -1424,6 +1463,19 @@ exports.onOrderUpdated = functions.firestore
     const before = change.before.data();
     const after = change.after.data();
     const orderId = context.params.orderId;
+    // ===== توجيه الطلب للموردين عند تأكيد الدفع =====
+    // يسبق فحص الحالة: تأكيد الدفع يغيّر paymentStatus وحده أحياناً،
+    // وهو اللحظة التي يصبح فيها الطلب جاهزاً للتجهيز.
+    try {
+        if (!after.supplierRouted &&
+            (0, suppliers_2.shouldRouteToSuppliers)(after) &&
+            !(0, suppliers_2.shouldRouteToSuppliers)(before)) {
+            await (0, suppliers_2.routeOrderToSuppliers)(orderId, after);
+        }
+    }
+    catch (error) {
+        console.error(`فشل توجيه الطلب ${orderId} للموردين:`, error);
+    }
     // التحقق من تغيير الحالة
     if (before.status === after.status) {
         return; // لم تتغير الحالة
