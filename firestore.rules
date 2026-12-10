@@ -90,6 +90,24 @@ service cloud.firestore {
         && (!(request.resource.data.phone is string) || request.resource.data.phone.size() <= 32)
         && (!('notes' in request.resource.data) || !(request.resource.data.notes is string) || request.resource.data.notes.size() <= 500)
         && (!('shippingAddress' in request.resource.data) || !(request.resource.data.shippingAddress is string) || request.resource.data.shippingAddress.size() <= 1000)
+        // الحقول القصيرة ورموز البوابات: حدود الطول هنا حرس إسراف
+        // لا تحقّق — لا تُطابق قيمة بل تمنع كتابة ميغابايت في حقل رمز.
+        && (!('paymentMethod' in request.resource.data) || !(request.resource.data.paymentMethod is string) || request.resource.data.paymentMethod.size() <= 20)
+        && (!('paymentStatus' in request.resource.data) || !(request.resource.data.paymentStatus is string) || request.resource.data.paymentStatus.size() <= 20)
+        && (!('tamaraOrderId' in request.resource.data) || !(request.resource.data.tamaraOrderId is string) || request.resource.data.tamaraOrderId.size() <= 120)
+        && (!('tamaraStatus' in request.resource.data) || !(request.resource.data.tamaraStatus is string) || request.resource.data.tamaraStatus.size() <= 40)
+        && (!('tabbyPaymentId' in request.resource.data) || !(request.resource.data.tabbyPaymentId is string) || request.resource.data.tabbyPaymentId.size() <= 120)
+        && (!('tabbyStatus' in request.resource.data) || !(request.resource.data.tabbyStatus is string) || request.resource.data.tabbyStatus.size() <= 40)
+        // الخريطة المتداخلة: حدود القاعدة لا تسري على ما بداخلها
+        && (!('address' in request.resource.data) || (
+             (!('fullName' in request.resource.data.address) || !(request.resource.data.address.fullName is string) || request.resource.data.address.fullName.size() <= 200)
+             && (!('phone' in request.resource.data.address) || !(request.resource.data.address.phone is string) || request.resource.data.address.phone.size() <= 40)
+             && (!('city' in request.resource.data.address) || !(request.resource.data.address.city is string) || request.resource.data.address.city.size() <= 400)
+             && (!('district' in request.resource.data.address) || !(request.resource.data.address.district is string) || request.resource.data.address.district.size() <= 400)
+             && (!('street' in request.resource.data.address) || !(request.resource.data.address.street is string) || request.resource.data.address.street.size() <= 400)
+             && (!('building' in request.resource.data.address) || !(request.resource.data.address.building is string) || request.resource.data.address.building.size() <= 400)
+             && (!('nationalAddress' in request.resource.data.address) || !(request.resource.data.address.nationalAddress is string) || request.resource.data.address.nationalAddress.size() <= 400)
+           ))
         // 'paid' من المتصفح مسار تمارا/تابي وحده: بقيّة البوابات يؤكّدها
         // الخادم في pending_payments قبل أن ينشئ الطلب أصلاً.
         && (!('paymentStatus' in request.resource.data)

@@ -235,25 +235,36 @@ export const storeOverview = async (): Promise<Dict> => {
       COLLECT_ON_DELIVERY.indexOf(o.row.paymentMethod) < 0,
   ).length;
 
-  const cashInPipeline = orders.filter(
+  const cashPipeline = orders.filter(
     (o) =>
       o.row.status !== "cancelled" &&
       o.row.status !== "delivered" &&
       COLLECT_ON_DELIVERY.indexOf(o.row.paymentMethod) >= 0,
-  ).length;
+  );
+
+  const cashInPipeline = cashPipeline.length;
+  const cashInPipelineSar = cashPipeline.reduce(
+    (sum, o) => money(sum + o.row.total),
+    0,
+  );
 
   return {
     scannedOrders: orders.length,
     scanLimit: ORDER_SCAN,
     productCount,
     customerCount,
-    openOrders: { pending, processing, awaitingOnlinePayment, cashInPipeline },
+    openOrders: {
+      pending,
+      processing,
+      awaitingOnlinePayment,
+      cashInPipeline,
+      cashInPipelineSar,
+    },
     totals,
     last14Days: series,
     timezone: "Asia/Riyadh",
     currency: "SAR",
-    revenueRule:
-      "الإيراد = الطلبات التي أكّدت البوابة دفعها + طلبات الاستلام/التحويل التي وصلت للعميل. الملغى مستثنى.",
+    revenueRule: "المحصَّل = ما أكّدت البوابة دفعه + طلبات الاستلام/التحويل التي وصلت للعميل. غير المحصَّل = الباقي غير الملغى، ومعظمه نقد لم يُستلم بعد.",
     truncated: orders.length >= ORDER_SCAN,
   };
 };
@@ -329,17 +340,26 @@ const buildAudit = async (): Promise<Dict> => {
     if (d.cancelRequest) cancelRequests++;
   }
 
-  const truncated =
-    products.length >= PRODUCT_SCAN || orders.length >= ORDER_SCAN;
+  const productsCapped = products.length >= PRODUCT_SCAN;
+  const ordersCapped = orders.length >= ORDER_SCAN;
+  const truncated = productsCapped || ordersCapped;
+
+  // الجملة تسمّي ما امتلأ فعلاً: تعليق "الأعداد ناقصة" على فحوص المنتجات
+  // وهي كاملة يجعل المالك يشكّ في رقم صحيح ويطمئن على الناقص.
+  const coverage = productsCapped && ordersCapped
+    ? "بلغ المسح سقفه في المنتجات والطلبات: كل الأعداد أدناه جزئية، فاذكر ذلك."
+    : productsCapped
+      ? "بلغ مسح المنتجات سقفه: فحوص المنتجات جزئية، أما فحوص الطلبات فكاملة."
+      : ordersCapped
+        ? "بلغ مسح الطلبات سقفه: فحوص الطلبات جزئية، أما فحوص المنتجات فكاملة."
+        : "المسح غطّى الكتالوج والطلبات المقروءة كاملة.";
 
   return {
     generatedAt: new Date().toISOString(),
     scanned: { products: products.length, orders: orders.length },
     scanLimits: { products: PRODUCT_SCAN, orders: ORDER_SCAN },
     truncated,
-    coverage: truncated
-      ? "بلغ المسح سقفه: الأعداد أدناه تغطي جزءاً من الكتالوج لا كلّه، فاذكر ذلك."
-      : "المسح غطّى الكتالوج والطلبات المقروءة كاملة.",
+    coverage,
     problems: {
       visibleButOutOfStock: {
         count: visibleOutOfStock.length,
@@ -421,10 +441,18 @@ export const searchProducts = async (args: Dict): Promise<Dict> => {
     const direct = await db().doc(`products/${rawQuery}`).get();
     const data = direct.data();
     if (data) {
+      const row = productRow(direct.id, data as Dict);
+      // المرشّحات تُطبَّق على الصف المقروء أيضاً: "هل هذا المنتج نافد؟"
+      // يجب أن يجيب صفراً لا واحداً حين لا يكون نافداً.
+      const passes =
+        (!onlyOutOfStock || row.stock <= 0) &&
+        (!onlyHidden || !row.visible) &&
+        (!category || normalizeArabic(row.category) === category);
+
       return {
-        matchCount: 1,
+        matchCount: passes ? 1 : 0,
         lookedUpById: true,
-        products: [productRow(direct.id, data as Dict)],
+        products: passes ? [row] : [],
       };
     }
   }
@@ -470,13 +498,22 @@ export const listOrders = async (args: Dict): Promise<Dict> => {
     return true;
   });
 
-  const revenue = matched
+  const collectedSar = matched
     .filter((o) => isRevenue(o.row))
+    .reduce((sum, o) => money(sum + o.row.total), 0);
+
+  // غير المحصَّل صريح: ترشيح payment_status = pending ثم قراءة رقم
+  // "الإيراد" يعطي عكس المطلوب، لأن طلب الاستلام المسلَّم محصَّل فعلاً
+  // وحقله pending. الرقمان معاً يمنعان هذا الخلط.
+  const uncollectedSar = matched
+    .filter((o) => o.row.status !== "cancelled" && !isRevenue(o.row))
     .reduce((sum, o) => money(sum + o.row.total), 0);
 
   return {
     matchCount: matched.length,
-    revenueSar: revenue,
+    collectedSar,
+    uncollectedSar,
+    revenueRule: "المحصَّل = ما أكّدت البوابة دفعه + طلبات الاستلام/التحويل التي وصلت للعميل. غير المحصَّل = الباقي غير الملغى، ومعظمه نقد لم يُستلم بعد.",
     windowDays: days,
     scanned: orders.length,
     scanLimit: ORDER_SCAN,
@@ -525,7 +562,13 @@ export const topProducts = async (args: Dict): Promise<Dict> => {
 
   const tally = new Map<
     string,
-    { productId: string; name: string; quantity: number; revenueSar: number }
+    {
+      productId: string;
+      name: string;
+      quantity: number;
+      orderedSar: number;
+      collectedSar: number;
+    }
   >();
 
   for (const o of orders) {
@@ -533,6 +576,9 @@ export const topProducts = async (args: Dict): Promise<Dict> => {
     if (o.row.status === "cancelled") continue;
 
     const items = Array.isArray(o.data.items) ? o.data.items : [];
+    // نفس تعريف المحصَّل في كل الأدوات: رقمان باسمين مختلفين أصدق من
+    // رقم واحد يناقض ما قالته أداة أخرى في المحادثة نفسها.
+    const collected = isRevenue(o.row);
 
     for (const raw of items) {
       const item = (raw || {}) as Dict;
@@ -540,12 +586,22 @@ export const topProducts = async (args: Dict): Promise<Dict> => {
       if (!pid) continue;
 
       const qty = Number(item.quantity) || 0;
+      const value = qty * (Number(item.price) || 0);
       const entry =
         tally.get(pid) ||
-        { productId: pid, name: cut(item.name, 80), quantity: 0, revenueSar: 0 };
+        {
+          productId: pid,
+          name: cut(item.name, 80),
+          quantity: 0,
+          orderedSar: 0,
+          collectedSar: 0,
+        };
 
       entry.quantity += qty;
-      entry.revenueSar = money(entry.revenueSar + qty * (Number(item.price) || 0));
+      entry.orderedSar = money(entry.orderedSar + value);
+      if (collected) {
+        entry.collectedSar = money(entry.collectedSar + value);
+      }
       tally.set(pid, entry);
     }
   }
@@ -560,6 +616,7 @@ export const topProducts = async (args: Dict): Promise<Dict> => {
     scanned: orders.length,
     scanLimit: ORDER_SCAN,
     truncated: orders.length >= ORDER_SCAN,
+    revenueRule: "المحصَّل = ما أكّدت البوابة دفعه + طلبات الاستلام/التحويل التي وصلت للعميل. غير المحصَّل = الباقي غير الملغى، ومعظمه نقد لم يُستلم بعد.",
     products: ranked.slice(0, limit),
   };
 };

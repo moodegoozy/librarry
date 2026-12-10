@@ -66,7 +66,13 @@ const DEFAULT_MODEL = "claude-opus-5-5";
 const DEFAULT_EFFORT = "low";
 const MAX_ROUNDS = 6;
 const MAX_TOOL_CALLS = 12;
-const MAX_TOKENS = 16000;
+const MAX_TOKENS = 8000;
+/** مهلة النداء الواحد. الافتراضي في الـSDK يُحسب من max_tokens وقد يبلغ
+ *  ٦٠٠ ثانية — أي بعد موت الدالة. محاولة إعادة واحدة تكفي للأخطاء العابرة. */
+const CALL_TIMEOUT_MS = 150000;
+const CALL_RETRIES = 1;
+/** نتوقف قبل نهاية ميزانية الدالة بما يكفي لأسوأ نداء تالٍ ثم للتسجيل */
+const SOFT_DEADLINE_MS = 200000;
 const MAX_HISTORY = 20;
 /** دولار لكل مليون رمز — للتقدير في السجل فقط */
 const PRICES = {
@@ -126,7 +132,7 @@ const TOOLS = [
     },
     {
         name: "store_overview",
-        description: "Headline numbers: order count and paid revenue for today, the last 7 and last 30 days (Riyadh time), a 14-day daily series, open/unpaid order counts, and total product and customer counts.",
+        description: "Headline numbers: order count and collected revenue for today, the last 7 and last 30 days (Riyadh time), plus a 14-day daily series. Collected means the gateway confirmed payment OR a cash-on-delivery/bank-transfer order reached the customer. Also returns how many orders await an online payment, how many cash orders are still out and their value, and total product and customer counts.",
         input_schema: { type: "object", properties: {}, additionalProperties: false },
     },
     {
@@ -146,7 +152,7 @@ const TOOLS = [
     },
     {
         name: "list_orders",
-        description: "List recent orders with totals, status, payment status, method and city. Filter by status, payment status and a day window.",
+        description: "List recent orders with totals, status, payment status, method and city. Filter by status, payment status and a day window. Returns collectedSar and uncollectedSar separately: a cash-on-delivery order carries paymentStatus 'pending' for life, so filtering on that field alone does not tell you what is unpaid.",
         input_schema: {
             type: "object",
             properties: {
@@ -173,7 +179,7 @@ const TOOLS = [
     },
     {
         name: "top_products",
-        description: "Best sellers over a day window, by units sold and revenue, computed from order items.",
+        description: "Best sellers over a day window, by units sold, with orderedSar (everything not cancelled) and collectedSar (money actually in hand) reported separately for each product.",
         input_schema: {
             type: "object",
             properties: {
@@ -363,7 +369,11 @@ let cachedClient = null;
 let cachedKey = "";
 const getClient = (apiKey) => {
     if (!cachedClient || cachedKey !== apiKey) {
-        cachedClient = new sdk_1.default({ apiKey });
+        cachedClient = new sdk_1.default({
+            apiKey,
+            timeout: CALL_TIMEOUT_MS,
+            maxRetries: CALL_RETRIES,
+        });
         cachedKey = apiKey;
     }
     return cachedClient;
@@ -465,7 +475,7 @@ exports.assistantChat = functions
         if (!settings.enabled) {
             throw new functions.https.HttpsError("failed-precondition", "المساعد معطّل من الإعدادات");
         }
-        await assertUnderCap(uid, settings.dailyTokenCap);
+        const spentBefore = await assertUnderCap(uid, settings.dailyTokenCap);
         // المتصفح يرسل نصاً ودوراً فقط — لا كتل محتوى ولا أدوات ولا نموذج
         const incoming = Array.isArray(data === null || data === void 0 ? void 0 : data.messages) ? data.messages : [];
         if (incoming.length === 0) {
@@ -506,7 +516,31 @@ exports.assistantChat = functions
         let reply = "";
         let stoppedBy = "end_turn";
         let apiError = "";
+        const startedAt = Date.now();
         for (let round = 0; round < MAX_ROUNDS; round++) {
+            // مهلة ناعمة: الخروج هنا يترك وقتاً لتسجيل الاستهلاك وإعادة
+            // التعديلات المنفَّذة، بينما قتل الدالة يفقدهما معاً.
+            if (Date.now() - startedAt > SOFT_DEADLINE_MS) {
+                stoppedBy = "timeout";
+                if (!reply) {
+                    reply =
+                        "الطلب طال أكثر من المسموح. اسألني عن جزء أصغر منه.";
+                }
+                break;
+            }
+            // السقف اليومي يُراجَع كل دورة: فحصه قبل الدورة الأولى وحده كان
+            // يسمح لسؤال واحد بتجاوزه عدة أضعاف.
+            const billedSoFar = (Number(totals.input_tokens) || 0) +
+                (Number(totals.output_tokens) || 0) +
+                (Number(totals.cache_creation_input_tokens) || 0);
+            if (spentBefore + billedSoFar >= settings.dailyTokenCap) {
+                stoppedBy = "cap";
+                if (!reply) {
+                    reply =
+                        "انتهى سقف الاستهلاك اليومي أثناء الإجابة. ارفعه من إعدادات المساعد أو انتظر للغد.";
+                }
+                break;
+            }
             // النقطة المتحرّكة: آخر رسالة تُعلَّم للتخزين المؤقت في كل دورة
             const messages = history.map((m, i) => {
                 if (i !== history.length - 1 || history.length < 2)
@@ -570,8 +604,10 @@ exports.assistantChat = functions
             if (texts.length > 0)
                 reply = texts.join("\n").trim();
             if (response.stop_reason !== "tool_use" || toolUses.length === 0) {
-                if (response.stop_reason === "max_tokens")
-                    stoppedBy = "max_tokens";
+                // يُكتب صراحة: "tool_limit" من دورة سابقة كان يبقى لاصقاً على
+                // جواب تامّ، فتعرضه اللوحة ناقصاً وهو كامل.
+                stoppedBy =
+                    response.stop_reason === "max_tokens" ? "max_tokens" : "end_turn";
                 break;
             }
             // الدورة الأخيرة: تنفيذ الأدوات هنا يعدّل منتجات ثم يرمي نتائجها

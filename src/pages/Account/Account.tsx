@@ -300,6 +300,7 @@ const Account: React.FC = () => {
                           <input
                             type="text"
                             value={formData.name}
+                            maxLength={100}
                             onChange={(e) =>
                               setFormData({ ...formData, name: e.target.value })
                             }
@@ -322,6 +323,7 @@ const Account: React.FC = () => {
                           <input
                             type="tel"
                             value={formData.phone}
+                            maxLength={20}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -343,6 +345,7 @@ const Account: React.FC = () => {
                           <input
                             type="text"
                             value={formData.city}
+                            maxLength={60}
                             onChange={(e) =>
                               setFormData({ ...formData, city: e.target.value })
                             }
@@ -355,6 +358,7 @@ const Account: React.FC = () => {
                           <input
                             type="text"
                             value={formData.district}
+                            maxLength={60}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -372,6 +376,7 @@ const Account: React.FC = () => {
                           <input
                             type="text"
                             value={formData.street}
+                            maxLength={160}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -387,6 +392,7 @@ const Account: React.FC = () => {
                           <input
                             type="text"
                             value={formData.building}
+                            maxLength={40}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -403,6 +409,7 @@ const Account: React.FC = () => {
                         <input
                           type="text"
                           value={formData.nationalAddress}
+                          maxLength={60}
                           onChange={(e) =>
                             setFormData({
                               ...formData,

@@ -211,8 +211,19 @@ const setMainImage = async (args, ctx) => {
     // لا clampInt هنا: وظيفته حدود الصفحات والأعداد. قصْر رقم صورة خارج
     // النطاق إلى آخر صورة يرفع صورة لم يطلبها أحد ويبلّغ بنجاح كاذب
     // ("جعل الصورة رقم ٥ رئيسية" لطلب كان على رقم ٩٩).
-    const rawIndex = Number(args.image_index);
-    const index = Number.isInteger(rawIndex) ? rawIndex : -1;
+    //
+    // والفحص على النوع قبل التحويل لا بعده: Number(null) وNumber("")
+    // وNumber(false) كلها صفر، فيُقال للمالك "الصورة مرتبة أصلاً" عن طلب
+    // لم يُفهم أصلاً، وNumber(true) واحد فتُرفع الصورة الثانية بلا سبب.
+    const raw = args.image_index;
+    const index = typeof raw === "number" && Number.isInteger(raw)
+        ? raw
+        : typeof raw === "string" && /^\d{1,3}$/.test(raw)
+            ? Number(raw)
+            : -1;
+    if (index < 0) {
+        throw new functions.https.HttpsError("invalid-argument", "رقم الصورة مطلوب عدداً صحيحاً يبدأ من صفر");
+    }
     if (images.length < 2) {
         throw new functions.https.HttpsError("failed-precondition", "المنتج لا يملك صوراً كافية لإعادة الترتيب");
     }

@@ -199,15 +199,21 @@ const Checkout: React.FC = () => {
   // تعبئة بيانات المستخدم
   useEffect(() => {
     if (user) {
+      // القصّ هنا لا في maxLength: السمة تقيّد ما يكتبه المستخدم بيده
+      // ولا تمسّ قيمة تضعها React في value. والعنوان المحفوظ في الملف
+      // الشخصي غير محدود الطول، وتمارا وتابي تسحبان المال قبل إنشاء
+      // الطلب — فعنوان قديم طويل يعني عميلاً مخصوماً بلا طلب.
+      const saved = user.addresses?.[0];
+
       setFormData((prev) => ({
         ...prev,
-        fullName: user.name || "",
-        phone: user.phone || "",
-        city: user.addresses?.[0]?.city || "",
-        district: user.addresses?.[0]?.district || "",
-        street: user.addresses?.[0]?.street || "",
-        building: user.addresses?.[0]?.building || "",
-        nationalAddress: user.addresses?.[0]?.nationalAddress || "",
+        fullName: (user.name || "").slice(0, 100),
+        phone: (user.phone || "").slice(0, 20),
+        city: (saved?.city || "").slice(0, 60),
+        district: (saved?.district || "").slice(0, 60),
+        street: (saved?.street || "").slice(0, 160),
+        building: (saved?.building || "").slice(0, 40),
+        nationalAddress: (saved?.nationalAddress || "").slice(0, 60),
       }));
     }
   }, [user]);

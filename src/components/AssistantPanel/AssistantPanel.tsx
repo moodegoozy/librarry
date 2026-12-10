@@ -194,11 +194,21 @@ const AssistantPanel = () => {
       }
 
       await saveAssistantSettings(payload);
-      setError("");
     } catch {
       // الإرجاع ضروري: لو بقيت القائمة تعرض "الأرخص — Haiku" والمحفوظ
       // أوبس، حُسب كل سؤال بأربعين ضعف السعر والمالك يظن أنه وفّر.
-      setSettings(previous);
+      //
+      // لكن المفاتيح المعدَّلة وحدها: إرجاع اللقطة كاملة يمحو عدّاد
+      // أسئلة اليوم وكلفتها إن انتهى سؤال أثناء انتظار الحفظ.
+      setSettings((current) => {
+        if (!current) return current;
+        const reverted = { ...current } as unknown as Record<string, unknown>;
+        const old = previous as unknown as Record<string, unknown>;
+        for (const key of Object.keys(patch)) {
+          reverted[key] = old[key];
+        }
+        return reverted as unknown as AssistantSettings;
+      });
       setError("تعذّر حفظ الإعدادات — بقي الإعداد السابق");
     }
   };
