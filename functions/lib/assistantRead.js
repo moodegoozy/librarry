@@ -261,7 +261,13 @@ const buildAudit = async () => {
             .get(),
         // ودفعة لم تُحسم خلال أسبوع: قد يكون عميلاً خُصم منه بلا طلب.
         // لولا هذا البند لبقي pending_payments_stale مجموعةً لا يقرأها أحد.
-        db().collection("pending_payments_stale").limit(50).get(),
+        // chargeSuspected فقط: الجلسات المهجورة التي سبقت نموذج الخادم لا
+        // تحمل سلّة ولا دليل خصم، وكانت تُشبع هذا البند فتُخفي الحقيقي.
+        db()
+            .collection("pending_payments_stale")
+            .where("chargeSuspected", "==", true)
+            .limit(50)
+            .get(),
     ]);
     // التصنيف قد يحمل معرّفاً أو اسماً — نطابق الثلاثة مثل resolveCategory
     const known = new Set();

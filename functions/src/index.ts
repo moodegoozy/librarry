@@ -2848,7 +2848,6 @@ export const tabbyCapturePayment = functions.https.onCall(
       );
 
       await initTabbyKeys();
-      gatewayCalled = true;
 
       // تابي نفسها تقول لمن هذه الدفعة
       const preStatus = await assertTabbyPaymentBelongs(
@@ -2873,13 +2872,27 @@ export const tabbyCapturePayment = functions.https.onCall(
       // "closed"/"captured" تعني أن السحب تمّ: إعادته تُرجع خطأً
       let finalStatus = preStatus;
       if (!preStatus || preStatus.toLowerCase() === "authorized") {
-        const captured = await tabby.capturePayment(String(paymentId));
-        finalStatus = String((captured && captured.status) || "closed");
-        if (isBnplFailure(finalStatus)) {
-          throw new functions.https.HttpsError(
-            "failed-precondition",
-            `تابي لم تؤكّد الدفع (${finalStatus})`
+        gatewayCalled = true;
+        try {
+          const captured = await tabby.capturePayment(String(paymentId));
+          finalStatus = String((captured && captured.status) || "closed");
+          if (isBnplFailure(finalStatus)) {
+            throw new functions.https.HttpsError(
+              "failed-precondition",
+              `تابي لم تؤكّد الدفع (${finalStatus})`
+            );
+          }
+        } catch (captureError) {
+          if (captureError instanceof functions.https.HttpsError) throw captureError;
+          // السحب تعثّر لكن العقد مُصرَّح به: تابي تحمل التزاماً موقّعاً.
+          // رفعُ الخطأ كان يمنع إنشاء الطلب هنا وفي كل جولة مسح بعدها،
+          // فيبقى العميل بعقدٍ قائم وبلا طلب حتى تُؤرشف دفعته. نُنشئ
+          // الطلب بحالة التصريح ويُستكمل السحب من لوحة تابي.
+          console.error(
+            `تابي: تعذّر السحب على ${reference} مع تصريحٍ قائم`,
+            captureError
           );
+          finalStatus = preStatus || "authorized";
         }
       }
 
@@ -3354,14 +3367,21 @@ function buildOrderFromPending(
   // والأسطر تطابق الإجمالي: الفحص أعلاه يربط الإجمالي بما سحبته البوابة،
   // ولا يمنع سلّة أسطرها تساوي أضعافه. getCartTotal = مجموع
   // (السعر × الكمية) وtotal = subtotal + shipping، فالمعادلة دقيقة.
+  //
+  // والجمع على الأسعار الخام مرّة واحدة، لا على المُدوّرة لكل وحدة: سعرٌ
+  // بثلاث عشريات (يسمح به حقل السعر في اللوحة، وm5azn، واستيراد المورد)
+  // تُدوّره pendingMoney للهللة، فضربُ تلك البقيّة في الكمية يُضخّمها حتى
+  // تتجاوز الهللة عند أربع قطع — فيُرفض بيع سليم يمرّ نقداً وبتاب.
   const shippingCost = pendingMoney(src.shippingCost);
-  const lineSum = items.reduce(
-    (sum, line) =>
-      sum + Math.round(Number(line.price) * 100) * Number(line.quantity),
+  const rawLineSum = rawItems.reduce(
+    (sum: number, item: any, i: number) =>
+      sum + (Number(item && item.price) || 0) * Number(items[i].quantity),
     0
   );
   if (
-    Math.abs(lineSum + Math.round(shippingCost * 100) - Math.round(total * 100)) > 1
+    Math.abs(
+      Math.round((rawLineSum + shippingCost) * 100) - Math.round(total * 100)
+    ) > 1
   ) {
     throw new functions.https.HttpsError(
       "failed-precondition",
@@ -3719,6 +3739,7 @@ async function resolveTamaraOrderId(
  */
 const RECONCILE_MIN_AGE_MS = 30 * 60 * 1000; // ٣٠ دقيقة
 const RECONCILE_STALE_MS = 7 * 24 * 60 * 60 * 1000; // أسبوع
+const BNPL_METHODS = ["tamara", "tabby"];
 const RECONCILE_RECHECK_MS = 6 * 60 * 60 * 1000; // لا نُعيد سؤال البوابة قبلها
 // ودفعة عمرها ساعات قليلة تُسأل أكثر: صاحبها قد يكون ما زال عند البوابة
 const RECONCILE_FRESH_MS = 6 * 60 * 60 * 1000;
@@ -3804,7 +3825,7 @@ export const bnplReconcilePendingPayments = functions
 
     const snap = await db
       .collection("pending_payments")
-      .where("paymentMethod", "in", ["tamara", "tabby"])
+      .where("paymentMethod", "in", BNPL_METHODS)
       // بالأقل فحصاً أولاً، لا بالأقدم إنشاءً. الأحدث-أولاً يُخفي كل ما
       // بعد صفحة الـ٣٠٠ إلى الأبد، والأقدم-أولاً يجعل أقدم ٢٤٠ مستنداً
       // (٢٠ نداءً × ١٢ جولة في دورة التأجيل) تدور بينها للأبد وما
@@ -3851,7 +3872,21 @@ export const bnplReconcilePendingPayments = functions
           await db.doc(`pending_payments_stale/${doc.id}`).set({
             ...pending,
             staleAt: admin.firestore.FieldValue.serverTimestamp(),
+            // جلسة بلا orderData سبقت هذا النشر: لا سلّة ولا دليل خصم،
+            // فلا تُعدّ دفعة مشكوكاً فيها — وإلا أشبعت تقرير المالك في
+            // أول يوم بجلسات مهجورة وأخفت الحالة الحقيقية
+            chargeSuspected: !!pending.orderData,
           });
+          // وعلمُ المراجعة على طلبٍ قائم يُرفع: دفعته لم تُحسم أسبوعاً،
+          // فلا يبقى معلّقاً في التقرير بلا مخرج
+          await db
+            .doc(`orders/${doc.id}`)
+            .update({
+              needsPaymentReview: admin.firestore.FieldValue.delete(),
+              paymentReviewReason:
+                "لم تُحسم عند البوابة خلال أسبوع — راجعها في لوحة البوابة",
+            })
+            .catch(() => undefined);
           await doc.ref.delete().catch(() => undefined);
           console.error(
             `مسح الدفعات: دفعة لم تُحسم خلال أسبوع، نُقلت للمراجعة ${doc.id}`
@@ -3859,7 +3894,18 @@ export const bnplReconcilePendingPayments = functions
           continue;
         }
 
-        if (!pending.orderData) continue;
+        if (!pending.orderData) {
+          // لا نسأل البوابة عنه، لكن lastSweptAt=null يُبقيه في رأس
+          // الترتيب: ثلاثمئة منه تملأ الصفحة فلا يصل المسح إلى أي دفعة
+          // حقيقية. نوسمه فيخرج من الرأس، وأرشفة السبعة أيام تحذفه.
+          await doc.ref
+            .update({
+              lastSweptAt: admin.firestore.FieldValue.serverTimestamp(),
+              lastSweptNote: "لا بيانات طلب",
+            })
+            .catch(() => undefined);
+          continue;
+        }
 
         // محجوزة الآن لمتصفح يؤكّد: لا نزاحمه على البوابة
         const confirmingAt = pending.confirmingAt;
@@ -3938,7 +3984,39 @@ export const bnplReconcilePendingPayments = functions
       }
     }
 
-    console.log(`مسح الدفعات: فُحص ${handled} من ${snap.size}`);
+    // ممرّ ترقية، بلا أي نداء بوابة: المستندات التي أُنشئت قبل هذا النشر
+    // لا تحمل lastSweptAt، وFirestore لا تُعيد مستنداً يفتقد حقل الترتيب —
+    // فكانت تبقى خارج الدورة إلى الأبد: لا تُسأل ولا تُؤرشف ولا تُحذف.
+    // نوسمها null مرّة واحدة فتدخل الترتيب من أوّله.
+    let stamped = 0;
+    try {
+      // بالصفحات: صفحة واحدة كانت تتوقّف عند أقدم مئة — بعد وسمها
+      // يُعيد قراءتها ويتخطّاها كلها فلا يتقدّم، وما بعدها لا يُوسم أبداً
+      let cursor: admin.firestore.QueryDocumentSnapshot | null = null;
+      for (let page = 0; page < 10 && stamped < 100; page++) {
+        let q = db
+          .collection("pending_payments")
+          .where("paymentMethod", "in", BNPL_METHODS)
+          .orderBy("createdAt", "asc")
+          .limit(100);
+        if (cursor) q = q.startAfter(cursor);
+        const legacy = await q.get();
+        if (legacy.empty) break;
+        cursor = legacy.docs[legacy.docs.length - 1];
+        for (const doc of legacy.docs) {
+          if (doc.get("lastSweptAt") !== undefined) continue;
+          await doc.ref.update({ lastSweptAt: null }).catch(() => undefined);
+          stamped++;
+        }
+      }
+    } catch (error) {
+      console.error("مسح الدفعات: تعذّر ممرّ الترقية", error);
+    }
+
+    console.log(
+      `مسح الدفعات: فُحص ${handled} من ${snap.size}` +
+        (stamped ? ` (+${stamped} موسومة للدورة)` : "")
+    );
     return null;
   });
 
