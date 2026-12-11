@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import {
   MapPin,
@@ -218,6 +218,51 @@ const Checkout: React.FC = () => {
     }
   }, [user]);
 
+  /**
+   * خطأ في تأكيد دفعة تمارا/تابي. الفرق بين الحالتين هو كل شيء:
+   *  - رفض قبل السحب (failed-precondition / invalid-argument): لم يُخصم
+   *    شيء، فنُعيده إلى صفحة الشراء بسلّته كما هي ليُعيد المحاولة.
+   *  - أي خطأ آخر: المال قد يكون انتقل والطلب محفوظ على الخادم (يُكمله
+   *    المسح الدوري). إرجاعه إلى زر الدفع هنا = خصم ثانٍ وطلب ثانٍ، فنُفرّغ
+   *    السلّة ونُرسله إلى "طلباتي" ونعطيه رقم المرجع.
+   */
+  const handleBnplError = useCallback(
+    (error: unknown, gateway: string, reference: string) => {
+      const code = (error as { code?: string })?.code || "";
+      console.error(`Error processing ${gateway} payment:`, error);
+
+      if (
+        code === "functions/failed-precondition" ||
+        code === "functions/invalid-argument" ||
+        code === "functions/permission-denied"
+      ) {
+        alert(
+          `لم تُعتمد عملية الدفع عبر ${gateway}، ولم يُخصم أي مبلغ. يمكنك المحاولة مرة أخرى.`
+        );
+        navigate("/checkout", { replace: true });
+        return;
+      }
+
+      // الخادم يؤكّد الدفعة الآن (المسح الدوري مثلاً). لا نُفرّغ السلّة:
+      // قد لا يكون شيء قد انتقل، ولا نُعيده إلى زر الدفع: قد يكون انتقل.
+      if (code === "functions/aborted") {
+        alert(
+          `جارٍ تأكيد دفعتك. سيظهر الطلب برقم ${reference} في "طلباتي" خلال دقائق — لا تدفع مرة أخرى.`
+        );
+        navigate("/account", { replace: true });
+        return;
+      }
+
+      clearCart();
+      alert(
+        `تعذّر إكمال تأكيد الدفع. إن تم خصم المبلغ فطلبك محفوظ لدينا برقم ${reference} ` +
+          `وسيظهر في "طلباتي" قريباً — لا تدفع مرة أخرى، وتواصل معنا بهذا الرقم إن لم يظهر.`
+      );
+      navigate("/account", { replace: true });
+    },
+    [clearCart, navigate]
+  );
+
   // التعامل مع العودة من Tamara
   const tamaraProcessedRef = useRef<string | null>(null);
   useEffect(() => {
@@ -235,31 +280,21 @@ const Checkout: React.FC = () => {
         setStep(2);
 
         try {
-          // استرجاع بيانات الطلب المحفوظة
+          // النسخة المحفوظة تُقرأ قبل النداء وتُرفع معه: لدفعة بدأت قبل
+          // نشر هذا المسار لا يوجد orderData على الخادم، والتحقّق منها
+          // يجب أن يقع قبل سحب المال لا بعده.
           const savedOrderData = localStorage.getItem(`tamara_order_${pendingOrder}`);
-          if (!savedOrderData) {
-            // سبق أن عولج الطلب أو فُقدت البيانات — لا نُظهر خطأ
-            setTamaraProcessing(false);
-            return;
-          }
 
-          const orderDataFromStorage = JSON.parse(savedOrderData);
-
-          // تأكيد الطلب مع Tamara
-          const authorizeResult = await authorizeTamaraOrder(tamaraOrderId);
+          // الخادم هو من يُنشئ الطلب الآن، من المستند المعلّق المكتوب
+          // قبل التحويل. فلا يبقى للمتصفح أن يُنشئ طلباً بعد سحب المال.
+          const authorizeResult = await authorizeTamaraOrder(
+            tamaraOrderId,
+            pendingOrder,
+            savedOrderData ? JSON.parse(savedOrderData) : undefined
+          );
           console.log("Tamara authorize result:", authorizeResult);
 
-          // إنشاء الطلب في Firestore
-          const orderData = {
-            ...orderDataFromStorage,
-            paymentMethod: "tamara",
-            paymentStatus: "paid" as const,
-            tamaraOrderId: tamaraOrderId,
-            tamaraStatus: authorizeResult.status,
-            paidAt: new Date(),
-          };
-
-          const orderId = await addOrder(orderData);
+          const orderId = authorizeResult.orderId || pendingOrder;
 
           // تنظيف البيانات المحفوظة
           localStorage.removeItem(`tamara_order_${pendingOrder}`);
@@ -273,8 +308,7 @@ const Checkout: React.FC = () => {
           // إزالة معاملات URL
           navigate("/checkout", { replace: true });
         } catch (error) {
-          console.error("Error processing Tamara payment:", error);
-          alert("حدث خطأ أثناء معالجة الدفع بتمارا. يرجى التواصل معنا.");
+          handleBnplError(error, "تمارا", pendingOrder);
         } finally {
           setTamaraProcessing(false);
         }
@@ -285,7 +319,7 @@ const Checkout: React.FC = () => {
     };
 
     handleTamaraCallback();
-  }, [searchParams, clearCart, navigate]);
+  }, [searchParams, clearCart, navigate, handleBnplError]);
 
   // التعامل مع العودة من Tabby
   const tabbyProcessedRef = useRef<string | null>(null);
@@ -304,31 +338,17 @@ const Checkout: React.FC = () => {
         setStep(2);
 
         try {
-          // استرجاع بيانات الطلب المحفوظة
+          // تُقرأ قبل النداء وتُرفع معه — انظر تعليق تمارا أعلاه
           const savedOrderData = localStorage.getItem(`tabby_order_${pendingOrder}`);
-          if (!savedOrderData) {
-            // سبق أن عولج الطلب أو فُقدت البيانات — لا نُظهر خطأ
-            setTabbyProcessing(false);
-            return;
-          }
 
-          const orderDataFromStorage = JSON.parse(savedOrderData);
-
-          // تأكيد الدفع مع Tabby
-          const captureResult = await captureTabbyPayment(tabbyPaymentId);
+          const captureResult = await captureTabbyPayment(
+            tabbyPaymentId,
+            pendingOrder,
+            savedOrderData ? JSON.parse(savedOrderData) : undefined
+          );
           console.log("Tabby capture result:", captureResult);
 
-          // إنشاء الطلب في Firestore
-          const orderData = {
-            ...orderDataFromStorage,
-            paymentMethod: "tabby",
-            paymentStatus: "paid" as const,
-            tabbyPaymentId: tabbyPaymentId,
-            tabbyStatus: captureResult.status,
-            paidAt: new Date(),
-          };
-
-          const orderId = await addOrder(orderData);
+          const orderId = captureResult.orderId || pendingOrder;
 
           // تنظيف البيانات المحفوظة
           localStorage.removeItem(`tabby_order_${pendingOrder}`);
@@ -342,8 +362,7 @@ const Checkout: React.FC = () => {
           // إزالة معاملات URL
           navigate("/checkout", { replace: true });
         } catch (error) {
-          console.error("Error processing Tabby payment:", error);
-          alert("حدث خطأ أثناء معالجة الدفع بتابي. يرجى التواصل معنا.");
+          handleBnplError(error, "تابي", pendingOrder);
         } finally {
           setTabbyProcessing(false);
         }
@@ -354,7 +373,7 @@ const Checkout: React.FC = () => {
     };
 
     handleTabbyCallback();
-  }, [searchParams, clearCart, navigate]);
+  }, [searchParams, clearCart, navigate, handleBnplError]);
 
   // التعامل مع العودة من Tap
   const tapProcessedRef = useRef<string | null>(null);
@@ -538,7 +557,9 @@ const Checkout: React.FC = () => {
         updatedAt: new Date(),
       };
 
-      // حفظ بيانات الطلب مؤقتاً
+      // نسخة احتياطية في المتصفح. المصدر الموثوق صار المستند المعلّق
+      // على الخادم (orderData أدناه) — وهذه تُستعمل فقط إن كانت الدفعة
+      // قد بدأت قبل نشر المسار الجديد.
       localStorage.setItem(`tamara_order_${orderReference}`, JSON.stringify(orderDataToSave));
 
       // إنشاء عنوان العودة الحالي
@@ -586,6 +607,9 @@ const Checkout: React.FC = () => {
         failureUrl: `${baseUrl}/checkout?paymentStatus=failed&order_ref=${orderReference}`,
         cancelUrl: `${baseUrl}/checkout?paymentStatus=cancelled&order_ref=${orderReference}`,
         description: `طلب من جبوري للإلكترونيات #${orderReference}`,
+        // الطلب يُحفظ على الخادم قبل أن يغادر العميل إلى تمارا، فيُنشأ
+        // هناك بعد التأكيد: لا عميل مخصوم بلا طلب.
+        orderData: orderDataToSave,
       });
 
       // توجيه المستخدم لصفحة تمارا
@@ -652,7 +676,8 @@ const Checkout: React.FC = () => {
         updatedAt: new Date(),
       };
 
-      // حفظ بيانات الطلب مؤقتاً
+      // نسخة احتياطية في المتصفح. المصدر الموثوق صار المستند المعلّق
+      // على الخادم (orderData أدناه).
       localStorage.setItem(`tabby_order_${orderReference}`, JSON.stringify(orderDataToSave));
 
       // إنشاء عنوان العودة الحالي
@@ -690,6 +715,8 @@ const Checkout: React.FC = () => {
         cancel_url: `${baseUrl}/checkout?status=REJECTED&order_ref=${orderReference}`,
         failure_url: `${baseUrl}/checkout?status=REJECTED&order_ref=${orderReference}`,
         description: `طلب من جبوري للإلكترونيات #${orderReference}`,
+        // الطلب يُحفظ على الخادم قبل أن يغادر العميل إلى تابي
+        orderData: orderDataToSave,
       });
 
       console.log("Tabby checkout result:", JSON.stringify(checkoutResult, null, 2));

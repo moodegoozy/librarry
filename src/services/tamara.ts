@@ -54,6 +54,12 @@ interface CreateCheckoutRequest {
   failureUrl: string;
   cancelUrl: string;
   description?: string;
+  /**
+   * بيانات الطلب الكاملة. تُخزَّن في pending_payments على الخادم قبل
+   * التحويل لتمارا، فيستطيع الخادم إنشاء الطلب بعد التأكيد بدل أن
+   * يعتمد على عودة المتصفح.
+   */
+  orderData?: Record<string, unknown>;
 }
 
 /**
@@ -104,7 +110,8 @@ export async function getTamaraPaymentStatus(
  */
 export async function authorizeTamaraOrder(
   orderId: string,
-  firestoreOrderId?: string
+  orderReferenceId: string,
+  fallbackOrderData?: Record<string, unknown>
 ): Promise<{
   order_id: string;
   status: string;
@@ -112,9 +119,11 @@ export async function authorizeTamaraOrder(
     amount: number;
     currency: string;
   };
+  /** معرّف الطلب الذي أنشأه الخادم (= المرجع) */
+  orderId?: string | null;
 }> {
   const authorize = httpsCallable(functions, "tamaraAuthorizeOrder");
-  const result = await authorize({ orderId, firestoreOrderId });
+  const result = await authorize({ orderId, orderReferenceId, fallbackOrderData });
   return result.data as any;
 }
 

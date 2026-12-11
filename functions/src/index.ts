@@ -1391,30 +1391,43 @@ export const onOrderCreated = functions.firestore
       console.error(`Error decrementing stock for order ${orderId}:`, stockError);
     }
 
+    // طلب أنشأه الخادم بحالة دفع مجهولة من البوابة: الطلب واقع والعميل
+    // اشترى، فيمضي مساره المعتاد. ولا يُكتم إيميله ولا توجيهه: الدفع عند
+    // الاستلام غير مدفوع أيضاً ويُوجَّه لـCJ اليوم، وكتمُهما كان يخلق
+    // طريقاً مسدوداً — onOrderUpdated لا يُعيد إرسال إيميل التأكيد ولا
+    // توجيه CJ أبداً، فيبقى الطلب بلا إشعار وبلا توريد إلى الأبد.
+    // العلم نفسه يظهر في تدقيق المتجر (ordersWithUnverifiedPayment)
+    // ليراجع المالك العملية في لوحة البوابة.
+    if (order.needsPaymentReview === true) {
+      console.warn(`الطلب ${orderId}: الدفع غير مؤكّد — راجعه في لوحة البوابة`);
+    }
+
     // ===== 1. إرسال إيميل تأكيد الطلب للعميل =====
     try {
-      const emailResult = await sendOrderConfirmationEmail({
-        id: orderId,
-        customer: order.customer || "عميل",
-        email: order.email,
-        phone: order.phone || "",
-        items: order.items || [],
-        total: order.total || 0,
-        subtotal: order.subtotal,
-        shippingCost: order.shippingCost,
-        shippingAddress: order.shippingAddress || "",
-        paymentMethod: order.paymentMethod || "cash",
-        createdAt: order.createdAt?.toDate?.() || new Date(),
-      });
-
-      if (emailResult.success) {
-        console.log(`Order confirmation email sent for order ${orderId}`);
-        await snap.ref.update({
-          emailSent: true,
-          emailSentAt: admin.firestore.FieldValue.serverTimestamp(),
+      {
+        const emailResult = await sendOrderConfirmationEmail({
+          id: orderId,
+          customer: order.customer || "عميل",
+          email: order.email,
+          phone: order.phone || "",
+          items: order.items || [],
+          total: order.total || 0,
+          subtotal: order.subtotal,
+          shippingCost: order.shippingCost,
+          shippingAddress: order.shippingAddress || "",
+          paymentMethod: order.paymentMethod || "cash",
+          createdAt: order.createdAt?.toDate?.() || new Date(),
         });
-      } else {
-        console.error(`Failed to send email for order ${orderId}:`, emailResult.error);
+
+        if (emailResult.success) {
+          console.log(`Order confirmation email sent for order ${orderId}`);
+          await snap.ref.update({
+            emailSent: true,
+            emailSentAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        } else {
+          console.error(`Failed to send email for order ${orderId}:`, emailResult.error);
+        }
       }
     } catch (emailError) {
       console.error(`Error sending confirmation email for ${orderId}:`, emailError);
@@ -2305,6 +2318,7 @@ export const tamaraCreateCheckout = functions.https.onCall(
       failureUrl,
       cancelUrl,
       description,
+      orderData,
     } = data;
 
     if (!totalAmount || totalAmount <= 0) {
@@ -2314,12 +2328,15 @@ export const tamaraCreateCheckout = functions.https.onCall(
       );
     }
 
-    if (!orderReferenceId) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "معرف الطلب مطلوب"
-      );
-    }
+    // شكل المرجع يُتحقّق هنا أيضاً: منه يُركَّب مسار المستند
+    assertBnplReference(orderReferenceId);
+
+    // وبيانات الطلب تُفحص الآن لا عند العودة. كل رفض — عنصر بلا منتج،
+    // إجمالي لا يطابق المبلغ المُرسل للبوابة — يجب أن يقع والعميل ما
+    // زال على المتجر يستطيع إصلاح سلّته، لا بعد أن وافق عند البوابة.
+    const validatedOrderData = orderData
+      ? buildOrderFromPending(orderData, Number(totalAmount))
+      : null;
 
     if (!items || items.length === 0) {
       throw new functions.https.HttpsError(
@@ -2345,7 +2362,9 @@ export const tamaraCreateCheckout = functions.https.onCall(
         description,
       });
 
-      // حفظ معلومات الدفع المعلق
+      // حفظ معلومات الدفع المعلق + بيانات الطلب الكاملة. تُكتب قبل
+      // التحويل للبوابة، فالخادم يملك ما يُنشئ به الطلب حتى لو لم يعد
+      // المتصفح أبداً.
       await admin.firestore().doc(`pending_payments/${orderReferenceId}`).set({
         userId: context.auth.uid,
         paymentMethod: "tamara",
@@ -2354,11 +2373,16 @@ export const tamaraCreateCheckout = functions.https.onCall(
         totalAmount,
         currency: currency || "SAR",
         status: "CREATED",
+        orderData: validatedOrderData,
+        // null يسبق كل قيمة في ترتيب Firestore: المسح الدوري يرتّب
+        // بـ lastSweptAt فمستندٌ بلا هذا الحقل لا يظهر في الاستعلام أصلاً
+        lastSweptAt: null,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       });
 
       return result;
     } catch (error) {
+      if (error instanceof functions.https.HttpsError) throw error;
       console.error("Tamara create checkout error:", error);
       const msg = error instanceof Error ? error.message : "خطأ في إنشاء جلسة الدفع";
       throw new functions.https.HttpsError("internal", msg);
@@ -2407,7 +2431,7 @@ export const tamaraAuthorizeOrder = functions.https.onCall(
       );
     }
 
-    const { orderId, firestoreOrderId } = data;
+    const { orderId, orderReferenceId, fallbackOrderData } = data;
 
     if (!orderId) {
       throw new functions.https.HttpsError(
@@ -2416,23 +2440,90 @@ export const tamaraAuthorizeOrder = functions.https.onCall(
       );
     }
 
-    try {
-      await initTamaraToken();
-      const result = await tamara.authorizeOrder(orderId);
+    // المرجع مطلوب: بدونه لا يعرف الخادم أي طلب يُنشئ، وكان الفرع
+    // القديم (firestoreOrderId) يُعلّم أي مستند طلب "مدفوعاً" بلا أي
+    // فحص ملكية — سلاح جاهز بيد أي حساب مسجّل. حُذف.
+    const reference = assertBnplReference(orderReferenceId);
+    let gatewayCalled = false;
 
-      // تحديث الطلب في Firestore
-      if (firestoreOrderId) {
-        await admin.firestore().doc(`orders/${firestoreOrderId}`).update({
-          paymentStatus: "paid",
-          tamaraOrderId: orderId,
-          tamaraStatus: result.status,
-          paidAt: admin.firestore.FieldValue.serverTimestamp(),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+    try {
+      // أُنجز أصلاً؟ لا نكلّم تمارا مرة ثانية
+      const settled = await findSettledBnplOrder(reference, context.auth.uid);
+      if (settled) {
+        return {
+          order_id: orderId,
+          status: settled.tamaraStatus || "authorised",
+          orderId: reference,
+        };
       }
 
-      return result;
+      if (!(await claimPendingPayment(reference))) {
+        throw new functions.https.HttpsError(
+          "aborted",
+          "هذا الدفع قيد التأكيد الآن — لا تُعد المحاولة"
+        );
+      }
+
+      // كل ما قد يُرفض — مبلغ لا يطابق، عنصر ناقص، حقل ممنوع — يُفحص
+      // هنا قبل أن يتحرّك أي ريال
+      const prepared = await prepareBnplOrder(
+        reference,
+        context.auth.uid,
+        fallbackOrderData
+      );
+
+      await initTamaraToken();
+
+      // رقم طلب تمارا تقوله تمارا عن جلستنا، لا المتصفح
+      const bound = await resolveTamaraOrderId(String(orderId), prepared.pending);
+      gatewayCalled = true;
+      if (isBnplFailure(bound.status)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          `تمارا رفضت الدفع (${bound.status})`
+        );
+      }
+
+      const result = await tamara.authorizeOrder(bound.orderId);
+
+      if (isBnplFailure(result.status)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          `تمارا لم تؤكّد الدفع (${result.status})`
+        );
+      }
+
+      const createdOrderId = await writeBnplOrder(
+        prepared,
+        "tamara",
+        bound.orderId,
+        result.status || "authorised"
+      );
+
+      return { ...result, orderId: createdOrderId };
     } catch (error) {
+      // خطأ يحمل كوداً يُعاد كما هو: الواجهة تُفرّق به بين "لم يُسحب
+      // المال فأعد المحاولة" و"ربّما سُحب فلا تدفع ثانية". تغليفه بـ
+      // internal كان يُلبس الحالتين ثوباً واحداً.
+      if (error instanceof functions.https.HttpsError) {
+        // لا يُحرَّر الحجز بعد أن كُلِّمت البوابة: هناك قد يكون المال
+        // انتقل، والحجز هو ما يمنع سحباً ثانياً
+        if (!gatewayCalled) await releaseBnplClaim(reference, error.code);
+        throw error;
+      }
+
+      // سبقنا المسح الدوري إلى تأكيدها؟ فالطلب موجود ولا فشل هنا
+      const raced = await findSettledBnplOrder(reference, context.auth.uid).catch(
+        () => null
+      );
+      if (raced) {
+        return {
+          order_id: orderId,
+          status: raced.tamaraStatus || "authorised",
+          orderId: reference,
+        };
+      }
+
       console.error("Tamara authorize error:", error);
       const msg = error instanceof Error ? error.message : "خطأ في تأكيد الطلب";
       throw new functions.https.HttpsError("internal", msg);
@@ -2603,6 +2694,7 @@ export const tabbyCreateCheckout = functions.https.onCall(
       success_url,
       cancel_url,
       failure_url,
+      orderData,
     } = data;
 
     if (!amount || parseFloat(amount) <= 0) {
@@ -2612,12 +2704,13 @@ export const tabbyCreateCheckout = functions.https.onCall(
       );
     }
 
-    if (!order_reference_id) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "معرف الطلب مطلوب"
-      );
-    }
+    // شكل المرجع يُتحقّق هنا أيضاً: منه يُركَّب مسار المستند
+    assertBnplReference(order_reference_id);
+
+    // وبيانات الطلب تُفحص الآن لا عند العودة — انظر تعليق تمارا أعلاه
+    const validatedOrderData = orderData
+      ? buildOrderFromPending(orderData, Number(amount))
+      : null;
 
     if (!items || items.length === 0) {
       throw new functions.https.HttpsError(
@@ -2676,19 +2769,30 @@ export const tabbyCreateCheckout = functions.https.onCall(
         buyer_history,
       });
 
-      // حفظ معلومات الدفع المعلق
+      // معرّف الدفع يصل مع عودة المتصفح، لكن استجابة الإنشاء قد تحمله
+      // أيضاً — نحفظه إن وُجد ليستطيع المسح الدوري سؤال تابي عن دفعة
+      // لم يعد عميلها.
+      const createdPaymentId =
+        (result && result.payment && result.payment.id) || null;
+
+      // حفظ معلومات الدفع المعلق + بيانات الطلب الكاملة (قبل التحويل)
       await admin.firestore().doc(`pending_payments/${order_reference_id}`).set({
         userId: context.auth.uid,
         paymentMethod: "tabby",
         tabbySessionId: result.id,
+        tabbyPaymentId: createdPaymentId,
         amount,
         currency: currency || "SAR",
         status: "CREATED",
+        orderData: validatedOrderData,
+        // انظر تعليق تمارا: بلا هذا الحقل لا يراه استعلام المسح الدوري
+        lastSweptAt: null,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       });
 
       return result;
     } catch (error) {
+      if (error instanceof functions.https.HttpsError) throw error;
       console.error("Tabby create checkout error:", error);
       const msg = error instanceof Error ? error.message : "خطأ في إنشاء جلسة الدفع";
       throw new functions.https.HttpsError("internal", msg);
@@ -2706,7 +2810,7 @@ export const tabbyCapturePayment = functions.https.onCall(
       );
     }
 
-    const { paymentId, firestoreOrderId } = data;
+    const { paymentId, orderReferenceId, fallbackOrderData } = data;
 
     if (!paymentId) {
       throw new functions.https.HttpsError(
@@ -2715,23 +2819,95 @@ export const tabbyCapturePayment = functions.https.onCall(
       );
     }
 
-    try {
-      await initTabbyKeys();
-      const result = await tabby.capturePayment(paymentId);
+    // المرجع مطلوب — والفرع القديم (firestoreOrderId) حُذف لنفس سبب تمارا
+    const reference = assertBnplReference(orderReferenceId);
+    let gatewayCalled = false;
 
-      // تحديث الطلب في Firestore
-      if (firestoreOrderId) {
-        await admin.firestore().doc(`orders/${firestoreOrderId}`).update({
-          paymentStatus: "paid",
-          tabbyPaymentId: paymentId,
-          tabbyStatus: result.status,
-          paidAt: admin.firestore.FieldValue.serverTimestamp(),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+    try {
+      // أُنجز أصلاً؟ لا نكلّم تابي مرة ثانية
+      const settled = await findSettledBnplOrder(reference, context.auth.uid);
+      if (settled) {
+        return {
+          id: paymentId,
+          status: settled.tabbyStatus || "closed",
+          orderId: reference,
+        };
       }
 
-      return result;
+      if (!(await claimPendingPayment(reference))) {
+        throw new functions.https.HttpsError(
+          "aborted",
+          "هذا الدفع قيد التأكيد الآن — لا تُعد المحاولة"
+        );
+      }
+
+      const prepared = await prepareBnplOrder(
+        reference,
+        context.auth.uid,
+        fallbackOrderData
+      );
+
+      await initTabbyKeys();
+      gatewayCalled = true;
+
+      // تابي نفسها تقول لمن هذه الدفعة
+      const preStatus = await assertTabbyPaymentBelongs(
+        String(paymentId),
+        reference,
+        prepared.pending
+      );
+
+      if (isBnplFailure(preStatus)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          `تابي رفضت الدفع (${preStatus})`
+        );
+      }
+      if (preStatus && !isBnplPaid("tabby", preStatus)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          `تابي لم تُصرّح بالدفع بعد (${preStatus})`
+        );
+      }
+
+      // "closed"/"captured" تعني أن السحب تمّ: إعادته تُرجع خطأً
+      let finalStatus = preStatus;
+      if (!preStatus || preStatus.toLowerCase() === "authorized") {
+        const captured = await tabby.capturePayment(String(paymentId));
+        finalStatus = String((captured && captured.status) || "closed");
+        if (isBnplFailure(finalStatus)) {
+          throw new functions.https.HttpsError(
+            "failed-precondition",
+            `تابي لم تؤكّد الدفع (${finalStatus})`
+          );
+        }
+      }
+
+      const createdOrderId = await writeBnplOrder(
+        prepared,
+        "tabby",
+        String(paymentId),
+        finalStatus
+      );
+
+      return { id: paymentId, status: finalStatus, orderId: createdOrderId };
     } catch (error) {
+      if (error instanceof functions.https.HttpsError) {
+        if (!gatewayCalled) await releaseBnplClaim(reference, error.code);
+        throw error;
+      }
+
+      const raced = await findSettledBnplOrder(reference, context.auth.uid).catch(
+        () => null
+      );
+      if (raced) {
+        return {
+          id: paymentId,
+          status: raced.tabbyStatus || "closed",
+          orderId: reference,
+        };
+      }
+
       console.error("Tabby capture error:", error);
       const msg = error instanceof Error ? error.message : "خطأ في تأكيد الدفع";
       throw new functions.https.HttpsError("internal", msg);
@@ -3004,6 +3180,767 @@ async function ensureTapOrderPaid(
   // تنظيف بيانات الدفع المعلق
   await db.doc(`pending_payments/${reference}`).delete().catch(() => undefined);
 }
+
+// ==================== تمارا/تابي: إنشاء الطلب على الخادم ====================
+/**
+ * تمارا وتابي تسحبان المال قبل أن يعود العميل إلى المتجر. كانت الواجهة
+ * هي من يُنشئ الطلب بعد العودة، فأي تعذّر في تلك الكتابة — قاعدة ترفض،
+ * شبكة تنقطع، متصفح يُغلق — يترك عميلاً مخصوماً بلا طلب ولا سبيل لمعرفة
+ * ما اشتراه. فالطلب يُحفظ كاملاً في pending_payments/{reference} قبل
+ * التحويل للبوابة، ويُنشأ هنا بمعرّف = reference بعد التأكيد.
+ *
+ * وأربعة أشياء تحمل هذا المسار، إسقاط أيٍّ منها يفتح باباً أسوأ من الذي
+ * أُغلق — وهي مكتوبة هنا لأن كل واحدة منها جاءت من عيب مُثبت:
+ *
+ *  ١) القائمة البيضاء للحقول. admin SDK لا تحكمه firestore.rules، فقائمة
+ *     hasOnly التي تحمي الطلب المكتوب من المتصفح لا تسري على هذا المسار.
+ *     بدونها يُرسل العميل status:"delivered" أو supplierRouted:true داخل
+ *     orderData فيصير طلباً "مستلَماً" صار ديناً على المتجر بلا بيع.
+ *  ٢) ربط الدفعة بالمرجع. المعرّفان يصلان من المتصفح مستقلّين، فبدون
+ *     الربط يدفع العميل خمسين ريالاً على مرجع ويطلب إنشاء مرجع آخر
+ *     بسلّة خمسة آلاف. البوابة نفسها هي الحكم: نسألها لمن هذه الدفعة.
+ *  ٣) التحقّق قبل السحب لا بعده. كل رفض — مبلغ لا يطابق، عنصر ناقص —
+ *     يجب أن يقع قبل نداء البوابة: رفضٌ بعده يعني عميلاً مخصوماً بلا طلب،
+ *     وهو العيب الذي يُعالجه هذا المسار كله.
+ *  ٤) الحجز قبل النداء. المتصفح والمسح الدوري قد يؤكّدان الدفعة نفسها في
+ *     اللحظة نفسها؛ البوابة تقبل أحدهما وترفض الآخر، فيرى العميل فشلاً
+ *     عن طلب نجح — ثم يدفع ثانية.
+ */
+type BnplProvider = "tamara" | "tabby";
+
+// رفض صريح من البوابة
+const BNPL_FAILED_STATUSES = [
+  "declined",
+  "rejected",
+  "canceled",
+  "cancelled",
+  "expired",
+  "failed",
+  "voided",
+];
+
+// وحالات النجاح صريحة أيضاً: قائمة سوداء وحدها تعني أن حالةً مجهولة
+// تُكتب طلباً مدفوعاً. وما ليس في القائمتين لا يُرفض ولا يُعدّ مدفوعاً —
+// يُنشأ الطلب بعلم مراجعة، لأن المال ربّما انتقل فعلاً.
+const TAMARA_PAID_STATUSES = [
+  "approved",
+  "authorised",
+  "authorized",
+  "captured",
+  "fully_captured",
+];
+const TABBY_PAID_STATUSES = ["authorized", "closed", "captured"];
+
+function isBnplFailure(status: unknown): boolean {
+  return BNPL_FAILED_STATUSES.indexOf(String(status || "").toLowerCase()) >= 0;
+}
+
+function isBnplPaid(provider: BnplProvider, status: unknown): boolean {
+  const list = provider === "tamara" ? TAMARA_PAID_STATUSES : TABBY_PAID_STATUSES;
+  return list.indexOf(String(status || "").toLowerCase()) >= 0;
+}
+
+// المرجع يصل من عنوان العودة ويُركَّب في مسار المستند. قيمة فيها "/"
+// بعدد مقاطع زوجي تكتب مستنداً صالحاً خارج مجموعة orders، حيث لا يعمل
+// مُشغِّل onOrderCreated ولا يراه المسح الدوري.
+const BNPL_REFERENCE_PATTERN = /^[A-Za-z0-9_-]{6,64}$/;
+
+function assertBnplReference(value: unknown): string {
+  if (typeof value !== "string" || !BNPL_REFERENCE_PATTERN.test(value)) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "معرف الطلب غير صالح"
+    );
+  }
+  return value;
+}
+
+// ===== بناء مستند الطلب من البيانات المعلّقة =====
+const PENDING_ADDRESS_FIELDS = [
+  "fullName",
+  "phone",
+  "city",
+  "district",
+  "street",
+  "building",
+  "nationalAddress",
+];
+
+function pendingText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+function pendingMoney(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+}
+
+/**
+ * يبني حقول الطلب من بيانات أصلها المتصفح: قائمة بيضاء صريحة، لا نشر.
+ * chargedAmount هو المبلغ الذي تحتفظ به البوابة فعلاً — إجمالي لا يطابقه
+ * يُرفض، وهذا الرفض يقع قبل السحب لا بعده.
+ */
+function buildOrderFromPending(
+  raw: unknown,
+  chargedAmount: number | null
+): Record<string, unknown> {
+  const src = (raw || {}) as Record<string, any>;
+
+  const rawItems = Array.isArray(src.items) ? src.items : [];
+  if (rawItems.length === 0 || rawItems.length > 50) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "عناصر الطلب غير صالحة (الحد ٥٠ صنفاً في الطلب الواحد)"
+    );
+  }
+
+  const items = rawItems.map((item: any) => {
+    const line: Record<string, unknown> = {
+      productId: pendingText(item && item.productId, 128),
+      name: pendingText(item && item.name, 300),
+      quantity: Math.max(
+        1,
+        Math.min(999, Math.floor(Number(item && item.quantity) || 0))
+      ),
+      price: pendingMoney(item && item.price),
+      image: pendingText(item && item.image, 600),
+    };
+    // المتغيّرات تفصل سطراً عن سطر لنفس المنتج (انظر useStore.addToCart).
+    // تُنسخ خريطة نصوص مسطّحة لا كما وصلت: قيمة متداخلة أو مفتاح يرفضه
+    // Firestore يُفشل الكتابة بعد أن سُحب المال، ويُعيد المسح الدوري
+    // الفشل نفسه من البيانات نفسها في كل جولة.
+    const variants = item && item.selectedVariants;
+    if (variants && typeof variants === "object" && !Array.isArray(variants)) {
+      const clean: Record<string, string> = {};
+      for (const key of Object.keys(variants).slice(0, 20)) {
+        if (key && key.length <= 60 && !/^__.*__$/.test(key)) {
+          clean[key] = pendingText((variants as Record<string, unknown>)[key], 120);
+        }
+      }
+      if (Object.keys(clean).length > 0) line.selectedVariants = clean;
+    }
+    return line;
+  });
+
+  if (items.some((line) => !line.productId)) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "عنصر بلا معرّف منتج"
+    );
+  }
+
+  const total = pendingMoney(src.total);
+  if (!(total > 0)) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "إجمالي الطلب غير صالح"
+    );
+  }
+
+  // بالهللات لا بالريالات: تابي تتلقّى total.toFixed(2) ونحن نُدوّر
+  // بـ Math.round(total*100)/100، وسعرٌ بثلاث عشريات يجعل الفرق
+  // 0.010000000000005 — أكبر من 0.01 في العشريات العائمة، فيُرفض
+  // بيع سليم بعد أن وافق العميل عند البوابة.
+  if (chargedAmount !== null) {
+    const diff = Math.abs(Math.round(total * 100) - Math.round(chargedAmount * 100));
+    if (diff > 1) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        `إجمالي الطلب (${total}) لا يطابق المبلغ عند البوابة (${chargedAmount})`
+      );
+    }
+  }
+
+  // والأسطر تطابق الإجمالي: الفحص أعلاه يربط الإجمالي بما سحبته البوابة،
+  // ولا يمنع سلّة أسطرها تساوي أضعافه. getCartTotal = مجموع
+  // (السعر × الكمية) وtotal = subtotal + shipping، فالمعادلة دقيقة.
+  const shippingCost = pendingMoney(src.shippingCost);
+  const lineSum = items.reduce(
+    (sum, line) =>
+      sum + Math.round(Number(line.price) * 100) * Number(line.quantity),
+    0
+  );
+  if (
+    Math.abs(lineSum + Math.round(shippingCost * 100) - Math.round(total * 100)) > 1
+  ) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "مجموع أسطر الطلب لا يطابق إجماليه"
+    );
+  }
+
+  const rawAddress =
+    src.address && typeof src.address === "object" ? src.address : {};
+  const address: Record<string, unknown> = {};
+  for (const key of PENDING_ADDRESS_FIELDS) {
+    address[key] = pendingText(rawAddress[key], 400);
+  }
+
+  return {
+    customer: pendingText(src.customer, 200),
+    email: pendingText(src.email, 200),
+    phone: pendingText(src.phone, 32),
+    items,
+    total,
+    subtotal: pendingMoney(src.subtotal),
+    shippingCost,
+    // لا يأتي من المتصفح أبداً: طلب جديد يبدأ معلّقاً
+    status: "pending",
+    shippingAddress: pendingText(src.shippingAddress, 1000),
+    address,
+    notes: pendingText(src.notes, 500),
+  };
+}
+
+/**
+ * نداء مكرر على مرجع أُنجز أصلاً (تحديث صفحة العودة، عودة ثانية من
+ * البوابة). يُفحص قبل أي نداء للبوابة: تأذين أو سحب ثانٍ على نفس الدفعة
+ * يرجع خطأً فيرى العميل رسالة فشل عن طلب ناجح.
+ *
+ * ومستندٌ غير مدفوع لا يُعدّ منجَزاً: لو عددناه كذلك لتخطّينا السحب
+ * وقلنا للعميل إن الطلب تمّ بلا أن يُدفع شيء.
+ */
+async function findSettledBnplOrder(
+  reference: string,
+  callerUid: string | null
+): Promise<admin.firestore.DocumentData | null> {
+  const snap = await admin.firestore().doc(`orders/${reference}`).get();
+  if (!snap.exists) return null;
+
+  const order = snap.data() || {};
+  if (callerUid && order.userId && order.userId !== callerUid) {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "هذا الطلب لا يخصّ هذا الحساب"
+    );
+  }
+
+  return order.paymentStatus === "paid" ? order : null;
+}
+
+// حجز المستند المعلّق: من يحجزه يكلّم البوابة، والآخر ينتظر
+const BNPL_CLAIM_MS = 3 * 60 * 1000;
+
+async function claimPendingPayment(reference: string): Promise<boolean> {
+  const db = admin.firestore();
+  const ref = db.doc(`pending_payments/${reference}`);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return true; // لا مستند معلّق: لا شيء يُحجز
+    const data = snap.data() || {};
+    const at =
+      data.confirmingAt && typeof data.confirmingAt.toMillis === "function"
+        ? data.confirmingAt.toMillis()
+        : 0;
+    if (at && Date.now() - at < BNPL_CLAIM_MS) return false;
+    tx.update(ref, {
+      confirmingAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return true;
+  });
+}
+
+/**
+ * تحرير الحجز حين يتعذّر التأكيد قبل أن يتحرّك المال. بدونه يبقى الحجز
+ * ثلاث دقائق، فمحاولة العميل الثانية تُردّ بـ aborted ويُقال له "جارٍ
+ * تأكيد دفعتك، لا تدفع مرة أخرى" عن دفعة لم يُخصم منها شيء.
+ *
+ * ولا يُحرَّر بعد نداء البوابة: هناك قد يكون المال قد انتقل، والحجز هو
+ * ما يمنع المسح الدوري من سحبٍ ثانٍ.
+ */
+const PRE_CHARGE_CODES = [
+  "failed-precondition",
+  "invalid-argument",
+  "permission-denied",
+];
+
+async function releaseBnplClaim(reference: string, code: string): Promise<void> {
+  if (PRE_CHARGE_CODES.indexOf(code) < 0) return;
+  // update لا set-merge: الثانية تُنشئ المستند إن غاب، فنداءٌ فاشل واحد
+  // على مرجع من اختيار المنادي يصنع مستنداً معلّقاً فارغاً — ثم يتخطّى
+  // ذلك المستند فحص الملكية وفحص المبلغ والربط بالبوابة جميعاً، لأن كل
+  // فحص منها مشروط بحقل لا يحمله. update تفشل بـ NOT_FOUND والـcatch
+  // يلتقطها.
+  await admin
+    .firestore()
+    .doc(`pending_payments/${reference}`)
+    .update({ confirmingAt: admin.firestore.FieldValue.delete() })
+    .catch(() => undefined);
+}
+
+interface PreparedBnplOrder {
+  reference: string;
+  pending: admin.firestore.DocumentData | null;
+  orderFields: Record<string, unknown>;
+  chargedAmount: number | null;
+  /**
+   * مالك الطلب. من المستند المعلّق أولاً (موثوق من وقت إنشاء الدفع)،
+   * ومن المنادي إن غاب المستند. ولا يكون null: طلبٌ بلا userId لا
+   * يظهر في "طلباتي" أبداً — العميل دفع ولا يرى شيئاً.
+   */
+  ownerUid: string | null;
+}
+
+/**
+ * كل تحقّق يحتمل الرفض يقع هنا — قبل نداء البوابة.
+ * fallbackOrderData لدفعة بدأت قبل نشر هذا المسار: مستندها المعلّق موجود
+ * بلا orderData، والمتصفح يرفع نسخته المحفوظة. تمرّ على القائمة البيضاء
+ * وعلى فحص المبلغ مثل غيرها، فلا تشتري سلّة بدفعة أرخص منها.
+ */
+async function prepareBnplOrder(
+  reference: string,
+  expectedUid: string | null,
+  fallbackOrderData: unknown
+): Promise<PreparedBnplOrder> {
+  const snap = await admin.firestore().doc(`pending_payments/${reference}`).get();
+  const pending = snap.exists ? snap.data() || null : null;
+
+  // المستند المعلّق إلزامي، لا تحسيناً: هو مصدر المبلغ الذي تحتفظ به
+  // البوابة ومعرّف جلستها. لو كان اختيارياً لاختار المنادي نظاماً بلا
+  // ربط ولا فحص مبلغ بمجرّد تمرير مرجع لا مستند له — فيدفع خمسين
+  // ريالاً ويطلب إنشاء سلّة بخمسة آلاف.
+  if (!pending) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "لا توجد دفعة معلّقة بهذا المرجع"
+    );
+  }
+
+  if (expectedUid && pending.userId && pending.userId !== expectedUid) {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "هذا الدفع لا يخصّ هذا الحساب"
+    );
+  }
+
+  const rawCharged = Number(
+    pending.totalAmount != null ? pending.totalAmount : pending.amount
+  );
+  const chargedAmount =
+    Number.isFinite(rawCharged) && rawCharged > 0
+      ? Math.round(rawCharged * 100) / 100
+      : null;
+
+  const raw = pending.orderData || fallbackOrderData || null;
+  if (!raw) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "لا توجد بيانات طلب لهذا الدفع"
+    );
+  }
+
+  const ownerUid = pending.userId || expectedUid || null;
+  if (!ownerUid) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "لا يُعرف مالك هذا الدفع"
+    );
+  }
+
+  return {
+    reference,
+    pending,
+    orderFields: buildOrderFromPending(raw, chargedAmount),
+    chargedAmount,
+    ownerUid,
+  };
+}
+
+/**
+ * يكتب الطلب بعد أن تؤكّد البوابة. بمعرّف = reference، فعودة المتصفح
+ * والنداء المكرر والمسح الدوري تلتقي كلها على مستند واحد.
+ */
+async function writeBnplOrder(
+  prepared: PreparedBnplOrder,
+  provider: BnplProvider,
+  gatewayId: string,
+  gatewayStatus: unknown
+): Promise<string> {
+  const db = admin.firestore();
+  const reference = prepared.reference;
+  const orderRef = db.doc(`orders/${reference}`);
+
+  const idField = provider === "tamara" ? "tamaraOrderId" : "tabbyPaymentId";
+  const statusField = provider === "tamara" ? "tamaraStatus" : "tabbyStatus";
+  const paid = isBnplPaid(provider, gatewayStatus);
+
+  const stateFields: Record<string, unknown> = {
+    paymentStatus: paid ? "paid" : "pending",
+    [idField]: gatewayId,
+    [statusField]: gatewayStatus ? String(gatewayStatus) : null,
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  if (paid) {
+    stateFields.paidAt = admin.firestore.FieldValue.serverTimestamp();
+  } else {
+    // حالة ليست في القائمتين: المال قد يكون انتقل. نُنشئ الطلب ولا
+    // نُعلّمه مدفوعاً، ونرفع علماً — أهون من طلب مفقود أو دفعٍ كاذب.
+    stateFields.needsPaymentReview = true;
+    stateFields.paymentReviewReason = `حالة غير معروفة من ${provider}: ${String(
+      gatewayStatus || ""
+    )}`;
+  }
+
+  const existing = await orderRef.get();
+  if (existing.exists) {
+    if (paid) {
+      if (existing.data()?.paymentStatus !== "paid") {
+        // علم المراجعة يُرفع هنا وحده: FieldValue.delete() لا يصحّ إلا
+        // في update أو set بـ merge — ووضعه في مسار الإنشاء أدناه كان
+        // يُفشل كتابة كل طلب مدفوع، فلا يُكتب إلا الطلب المشكوك فيه.
+        await orderRef.update({
+          ...stateFields,
+          needsPaymentReview: admin.firestore.FieldValue.delete(),
+          paymentReviewReason: admin.firestore.FieldValue.delete(),
+        });
+      }
+      await db.doc(`pending_payments/${reference}`).delete().catch(() => undefined);
+    } else {
+      // لم يتأكّد الدفع: نُسجّل ما قالته البوابة ولا نحذف المستند
+      // المعلّق — هو ما يسمح للمسح الدوري أن يسأل مرة أخرى
+      await orderRef.update({
+        [statusField]: gatewayStatus ? String(gatewayStatus) : null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+    return reference;
+  }
+
+  await orderRef.set({
+    ...prepared.orderFields,
+    // المعرّف الموثوق من وقت إنشاء الدفع، لا من النداء
+    userId: prepared.ownerUid,
+    paymentMethod: provider,
+    ...stateFields,
+    // وقت الشراء لا وقت التسوية: طلب يحسمه المسح بعد يومين لا يُؤرَّخ اليوم
+    createdAt:
+      (prepared.pending && prepared.pending.createdAt) ||
+      admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  // الحذف عند الدفع المؤكّد وحده: طلبٌ أُنشئ بحالة مجهولة يحتاج أن
+  // يبقى مستنده المعلّق ليُكمله المسح الدوري
+  if (paid) {
+    await db.doc(`pending_payments/${reference}`).delete().catch(() => undefined);
+  }
+  return reference;
+}
+
+/**
+ * ربط الدفعة بالمرجع عند تابي: تابي نفسها تقول لمن هذه الدفعة.
+ */
+async function assertTabbyPaymentBelongs(
+  paymentId: string,
+  reference: string,
+  pending: admin.firestore.DocumentData | null
+): Promise<string> {
+  // نداء لم يكن في المسار قبل اليوم. لو كان شكله مختلفاً عند هذا الحساب
+  // لأسقط كل مبيعات تابي، ولأسقط معها المسح الدوري الذي يُفترض أنه
+  // شبكة النجاة. فالخطأ هنا لا يُفشل البيع: يبقى الربط بالمعرّف
+  // المحفوظ عندنا وبفحص المبلغ، وكلاهما لا يحتاج البوابة.
+  let info: any = null;
+  try {
+    info = await tabby.getPaymentStatus(paymentId);
+  } catch (error) {
+    console.error(`تعذّر سؤال تابي عن الدفعة ${paymentId}:`, error);
+  }
+
+  const belongsTo = String((info && info.order && info.order.reference_id) || "");
+
+  if (belongsTo && belongsTo !== reference) {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "الدفع لا يطابق هذا الطلب"
+    );
+  }
+
+  // ولو لم تُرجع تابي المرجع، فالمعرّف المحفوظ وقت الإنشاء حكمٌ ثانٍ
+  if (
+    !belongsTo &&
+    pending &&
+    pending.tabbyPaymentId &&
+    String(pending.tabbyPaymentId) !== paymentId
+  ) {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "الدفع لا يطابق هذا الطلب"
+    );
+  }
+
+  return String((info && info.status) || "");
+}
+
+/**
+ * وعند تمارا: جلسة الدفع محفوظة عندنا، فنسأل تمارا عن رقم طلبها لهذه
+ * الجلسة ولا نثق برقم جاء من المتصفح.
+ */
+async function resolveTamaraOrderId(
+  callerOrderId: string,
+  pending: admin.firestore.DocumentData | null
+): Promise<{ orderId: string; status: string }> {
+  const checkoutId = pending && pending.tamaraCheckoutId;
+  if (!checkoutId) return { orderId: callerOrderId, status: "" };
+
+  // كما في تابي: نداء جديد على البوابة لا يجوز أن يُسقط كل المبيعات
+  let info: any = null;
+  try {
+    info = await tamara.getPaymentStatus(String(checkoutId));
+  } catch (error) {
+    console.error(`تعذّر سؤال تمارا عن الجلسة ${checkoutId}:`, error);
+    return { orderId: callerOrderId, status: "" };
+  }
+
+  const trueOrderId = String((info && info.order_id) || "");
+
+  if (trueOrderId && trueOrderId !== callerOrderId) {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "الدفع لا يطابق هذا الطلب"
+    );
+  }
+
+  return {
+    orderId: trueOrderId || callerOrderId,
+    status: String((info && info.status) || ""),
+  };
+}
+
+// ==================== مسح الدفعات المعلّقة (تمارا/تابي) ====================
+/**
+ * العميل الذي يدفع ثم يُغلق التبويب لا يعود ليُخبر المتجر. البوابة سحبت
+ * المال والطلب لم يُنشأ. ولا توجد لتمارا وتابي webhook في هذا المشروع كما
+ * لـ Tap، فهذا المسح هو ما يسدّ الفجوة.
+ *
+ * ولا يجوز أن يجوع: دفعة متروكة تبقى "غير مؤكّدة" أسبوعاً كاملاً، فلو
+ * استهلكت حصّة الجولة كل مرة لبقيت دفعةٌ مدفوعة خلفها لا تُفحص أبداً.
+ * فالحسم يُحذف، والمعلّق يُؤجَّل بطابع زمني، والترتيب بالأحدث أولاً.
+ */
+const RECONCILE_MIN_AGE_MS = 30 * 60 * 1000; // ٣٠ دقيقة
+const RECONCILE_STALE_MS = 7 * 24 * 60 * 60 * 1000; // أسبوع
+const RECONCILE_RECHECK_MS = 6 * 60 * 60 * 1000; // لا نُعيد سؤال البوابة قبلها
+// ودفعة عمرها ساعات قليلة تُسأل أكثر: صاحبها قد يكون ما زال عند البوابة
+const RECONCILE_FRESH_MS = 6 * 60 * 60 * 1000;
+const RECONCILE_FRESH_RECHECK_MS = 30 * 60 * 1000;
+const RECONCILE_BATCH = 20; // نداءات بوابة في الجولة
+const RECONCILE_PAGE = 300;
+
+type ReconcileAction = "created" | "voided" | "waiting" | "skipped";
+
+async function reconcileTamaraPending(
+  reference: string,
+  pending: admin.firestore.DocumentData
+): Promise<{ action: ReconcileAction; note: string }> {
+  if (!pending.tamaraCheckoutId) return { action: "skipped", note: "لا معرّف جلسة" };
+
+  const info: any = await tamara.getPaymentStatus(String(pending.tamaraCheckoutId));
+  const status = String((info && info.status) || "").toLowerCase();
+  const tamaraOrderId = info && info.order_id;
+
+  if (isBnplFailure(status)) return { action: "voided", note: `مرفوض (${status})` };
+  if (!isBnplPaid("tamara", status)) {
+    return { action: "waiting", note: `غير مؤكّد (${status})` };
+  }
+  if (!tamaraOrderId) return { action: "waiting", note: "لا معرّف طلب من تمارا" };
+
+  const prepared = await prepareBnplOrder(reference, null, null);
+
+  // "approved" تعني أن العميل وافق ولم يُؤذَن بعد — فنُتمّ ما لم يتمّه
+  // المتصفح. أما "authorised" فقد أُذِن أصلاً ولا يُعاد.
+  let finalStatus = status;
+  if (status === "approved") {
+    const authorized: any = await tamara.authorizeOrder(String(tamaraOrderId));
+    finalStatus = String((authorized && authorized.status) || "authorised");
+    if (isBnplFailure(finalStatus)) {
+      return { action: "voided", note: `رفض عند التأذين (${finalStatus})` };
+    }
+  }
+
+  await writeBnplOrder(prepared, "tamara", String(tamaraOrderId), finalStatus);
+  return { action: "created", note: `أُنشئ (${finalStatus})` };
+}
+
+async function reconcileTabbyPending(
+  reference: string,
+  pending: admin.firestore.DocumentData
+): Promise<{ action: ReconcileAction; note: string }> {
+  if (!pending.tabbyPaymentId) {
+    // دفعات بدأت قبل أن نحفظ معرّف الدفع: لا سبيل لسؤال تابي عنها
+    return { action: "skipped", note: "لا معرّف دفع (دفعة قديمة)" };
+  }
+
+  const paymentId = String(pending.tabbyPaymentId);
+  const info: any = await tabby.getPaymentStatus(paymentId);
+  const status = String((info && info.status) || "").toLowerCase();
+
+  if (isBnplFailure(status)) return { action: "voided", note: `مرفوض (${status})` };
+  if (!isBnplPaid("tabby", status)) {
+    return { action: "waiting", note: `غير مؤكّد (${status})` };
+  }
+
+  const prepared = await prepareBnplOrder(reference, null, null);
+
+  let finalStatus = status;
+  if (status === "authorized") {
+    const captured: any = await tabby.capturePayment(paymentId);
+    finalStatus = String((captured && captured.status) || "closed");
+    if (isBnplFailure(finalStatus)) {
+      return { action: "voided", note: `رفض عند السحب (${finalStatus})` };
+    }
+  }
+
+  await writeBnplOrder(prepared, "tabby", paymentId, finalStatus);
+  return { action: "created", note: `أُنشئ (${finalStatus})` };
+}
+
+export const bnplReconcilePendingPayments = functions
+  .runWith({ timeoutSeconds: 540, memory: "256MB" })
+  .pubsub.schedule("every 30 minutes")
+  .timeZone("Asia/Riyadh")
+  .onRun(async () => {
+    const db = admin.firestore();
+    const now = Date.now();
+
+    const snap = await db
+      .collection("pending_payments")
+      .where("paymentMethod", "in", ["tamara", "tabby"])
+      // بالأقل فحصاً أولاً، لا بالأقدم إنشاءً. الأحدث-أولاً يُخفي كل ما
+      // بعد صفحة الـ٣٠٠ إلى الأبد، والأقدم-أولاً يجعل أقدم ٢٤٠ مستنداً
+      // (٢٠ نداءً × ١٢ جولة في دورة التأجيل) تدور بينها للأبد وما
+      // بعدها لا يُسأل ولا يُؤرشف. وlastSweptAt = null يسبق كل قيمة
+      // في ترتيب Firestore، فدفعةٌ لم تُفحص بعد — صاحبها خُصم قبل
+      // دقائق — تُخدَم قبل أي مستند سبق فحصه.
+      .orderBy("lastSweptAt", "asc")
+      .limit(RECONCILE_PAGE)
+      .get();
+
+    let tamaraReady = false;
+    let tabbyReady = false;
+    let handled = 0;
+
+    for (const doc of snap.docs) {
+      if (handled >= RECONCILE_BATCH) break;
+
+      const pending = doc.data();
+      const createdAt = pending.createdAt;
+      const createdMs =
+        createdAt && typeof createdAt.toMillis === "function"
+          ? createdAt.toMillis()
+          : 0;
+      if (!createdMs) continue;
+
+      const age = now - createdMs;
+      if (age < RECONCILE_MIN_AGE_MS) continue;
+
+      try {
+        // الطلب موجود ومدفوع: ننظّف ولا نكلّم البوابة إطلاقاً
+        const orderSnap = await db.doc(`orders/${doc.id}`).get();
+        if (orderSnap.exists && orderSnap.data()?.paymentStatus === "paid") {
+          await doc.ref.delete().catch(() => undefined);
+          continue;
+        }
+
+        // أقدم من أسبوع وغير محسوم: لا يُحذف أبداً على العمر وحده —
+        // قد يكون عميلاً مخصوماً، وorderData هو الدليل الوحيد على ما
+        // اشتراه. يُنقل للمراجعة اليدوية ويخرج من الدورة.
+        if (age > RECONCILE_STALE_MS) {
+          // الأرشفة أولاً وبلا catch: لو فشلت لا يُحذف شيء. كان الحذف
+          // غير مشروط فكانت كتابةٌ متعثّرة واحدة تمحو الدليل الوحيد
+          // على عميل ربّما خُصم منه.
+          await db.doc(`pending_payments_stale/${doc.id}`).set({
+            ...pending,
+            staleAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          await doc.ref.delete().catch(() => undefined);
+          console.error(
+            `مسح الدفعات: دفعة لم تُحسم خلال أسبوع، نُقلت للمراجعة ${doc.id}`
+          );
+          continue;
+        }
+
+        if (!pending.orderData) continue;
+
+        // محجوزة الآن لمتصفح يؤكّد: لا نزاحمه على البوابة
+        const confirmingAt = pending.confirmingAt;
+        const confirmingMs =
+          confirmingAt && typeof confirmingAt.toMillis === "function"
+            ? confirmingAt.toMillis()
+            : 0;
+        if (confirmingMs && now - confirmingMs < BNPL_CLAIM_MS) continue;
+
+        // سُئلت البوابة عنها قريباً: نتركها لجولة لاحقة بدل أن تستهلك
+        // الحصّة كل نصف ساعة أسبوعاً كاملاً
+        const sweptAt = pending.lastSweptAt;
+        const sweptMs =
+          sweptAt && typeof sweptAt.toMillis === "function" ? sweptAt.toMillis() : 0;
+        const recheckMs =
+          age < RECONCILE_FRESH_MS
+            ? RECONCILE_FRESH_RECHECK_MS
+            : RECONCILE_RECHECK_MS;
+        if (sweptMs && now - sweptMs < recheckMs) continue;
+
+        handled++;
+
+        if (!(await claimPendingPayment(doc.id))) continue;
+
+        if (pending.paymentMethod === "tamara" && !tamaraReady) {
+          await initTamaraToken();
+          tamaraReady = true;
+        }
+        if (pending.paymentMethod === "tabby" && !tabbyReady) {
+          await initTabbyKeys();
+          tabbyReady = true;
+        }
+
+        const outcome =
+          pending.paymentMethod === "tamara"
+            ? await reconcileTamaraPending(doc.id, pending)
+            : await reconcileTabbyPending(doc.id, pending);
+
+        if (outcome.action === "voided") {
+          // البوابة ترفض: لا مال مستحق، فلا يبقى المستند يستهلك الحصّة
+          await doc.ref.delete().catch(() => undefined);
+        } else {
+          // التأجيل يُكتب دائماً بـ update لا set-merge: لو كان
+          // writeBnplOrder قد حذف المستند (دفعٌ مؤكّد) تفشل update
+          // بـ NOT_FOUND ويلتقطها الـcatch — وset-merge كانت تُعيد
+          // إنشاء ما حُذف. ولولا هذا التأجيل لعاد المستند الذي أُنشئ
+          // طلبه بحالة مجهولة كل نصف ساعة أسبوعاً كاملاً.
+          const defer: Record<string, unknown> = {
+            lastSweptAt: admin.firestore.FieldValue.serverTimestamp(),
+            lastSweptNote: outcome.note,
+          };
+          // waiting/skipped ترجعان قبل أي نداء تأذين أو سحب، فتحرير
+          // الحجز هنا لا يفتح باب سحبٍ ثانٍ — وبقاؤه كان يردّ العميل
+          // العائد بعد ثلاث دقائق بـ aborted بلا سبب
+          if (outcome.action !== "created") {
+            defer.confirmingAt = admin.firestore.FieldValue.delete();
+          }
+          await doc.ref.update(defer).catch(() => undefined);
+        }
+
+        console.log(
+          `مسح الدفعات [${pending.paymentMethod}] ${doc.id}: ${outcome.note}`
+        );
+      } catch (error) {
+        console.error(`مسح الدفعات: تعذّر ${doc.id}`, error);
+        // update لا set-merge: الخطأ قد يكون وقع بعد الحذف، فلا نُعيد
+        // إنشاء مستند حُذف. والحجز يبقى: الخطأ قد يكون بعد نداء البوابة.
+        await doc.ref
+          .update({
+            lastSweptAt: admin.firestore.FieldValue.serverTimestamp(),
+            lastSweptNote: `خطأ: ${
+              error instanceof Error ? error.message : "غير معروف"
+            }`,
+          })
+          .catch(() => undefined);
+      }
+    }
+
+    console.log(`مسح الدفعات: فُحص ${handled} من ${snap.size}`);
+    return null;
+  });
 
 // ==================== Tap - إنشاء عملية دفع (Charge) ====================
 export const tapCreateCharge = functions.https.onCall(async (data, context) => {

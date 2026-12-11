@@ -51,6 +51,11 @@ interface CreateTabbyCheckoutRequest {
   success_url: string;
   cancel_url: string;
   failure_url: string;
+  /**
+   * بيانات الطلب الكاملة. تُخزَّن في pending_payments على الخادم قبل
+   * التحويل لتابي، فيستطيع الخادم إنشاء الطلب بعد التأكيد.
+   */
+  orderData?: Record<string, unknown>;
 }
 
 /**
@@ -97,15 +102,19 @@ export async function createTabbyCheckout(
  * التقاط/تأكيد الدفع
  */
 export async function captureTabbyPayment(
-  paymentId: string
+  paymentId: string,
+  orderReferenceId: string,
+  fallbackOrderData?: Record<string, unknown>
 ): Promise<{
   id: string;
   status: string;
   amount: string;
   currency: string;
+  /** معرّف الطلب الذي أنشأه الخادم (= المرجع) */
+  orderId?: string | null;
 }> {
   const capture = httpsCallable(functions, "tabbyCapturePayment");
-  const result = await capture({ paymentId });
+  const result = await capture({ paymentId, orderReferenceId, fallbackOrderData });
   return result.data as any;
 }
 

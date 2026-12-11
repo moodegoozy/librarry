@@ -50,6 +50,16 @@ const ORDER_STATUSES = [
     "cancelled",
 ];
 const PAYMENT_STATUSES = ["pending", "paid"];
+// طرق الدفع كما تضعها صفحة الشراء (useMemo في Checkout.tsx)
+const PAYMENT_METHODS = [
+    "cash",
+    "bank",
+    "tamara",
+    "tabby",
+    "tap",
+    "neoleap",
+    "paypal",
+];
 /** سقف مسح الطلبات: نقرأ الأحدث ونرشّح في الذاكرة بدل فهارس مركّبة */
 const ORDER_SCAN = 400;
 const PRODUCT_SCAN = 3000;
@@ -233,7 +243,7 @@ exports.storeOverview = storeOverview;
  */
 const AUDIT_TTL_MS = 6 * 60 * 60 * 1000;
 const buildAudit = async () => {
-    const [products, orders, categoriesSnap, supplierOrdersSnap] = await Promise.all([
+    const [products, orders, categoriesSnap, supplierOrdersSnap, unverifiedPaymentsSnap, stalePaymentsSnap,] = await Promise.all([
         scanProducts(PRODUCT_SCAN),
         scanOrders(ORDER_SCAN),
         db().collection("categories").get(),
@@ -242,6 +252,16 @@ const buildAudit = async () => {
             .orderBy("createdAt", "desc")
             .limit(SUPPLIER_ORDER_SCAN)
             .get(),
+        // طلب أنشأه الخادم والبوابة أعطت حالة لا نعرفها: موجود لكن غير
+        // مؤكّد الدفع، ولا إيميل ولا توجيه تلقائي حتى يُراجَع
+        db()
+            .collection("orders")
+            .where("needsPaymentReview", "==", true)
+            .limit(50)
+            .get(),
+        // ودفعة لم تُحسم خلال أسبوع: قد يكون عميلاً خُصم منه بلا طلب.
+        // لولا هذا البند لبقي pending_payments_stale مجموعةً لا يقرأها أحد.
+        db().collection("pending_payments_stale").limit(50).get(),
     ]);
     // التصنيف قد يحمل معرّفاً أو اسماً — نطابق الثلاثة مثل resolveCategory
     const known = new Set();
@@ -341,6 +361,32 @@ const buildAudit = async () => {
             },
             supplierOrdersDeliveredNotSettled: { count: deliveredUnsettled },
             supplierCancelRequests: { count: cancelRequests },
+            ordersWithUnverifiedPayment: {
+                count: unverifiedPaymentsSnap.size,
+                sample: unverifiedPaymentsSnap.docs.slice(0, 20).map((d) => {
+                    const row = d.data();
+                    return {
+                        id: d.id,
+                        total: (0, assistantHelpers_1.money)(row.total),
+                        paymentMethod: (0, assistantHelpers_1.oneOf)(row.paymentMethod, PAYMENT_METHODS) || "other",
+                        reason: (0, assistantHelpers_1.cut)(row.paymentReviewReason, 160),
+                    };
+                }),
+                fix: "راجع العملية في لوحة البوابة: إن كانت مدفوعة علّمها مدفوعة، وإلا ألغِ الطلب",
+            },
+            paymentsUnresolvedOverAWeek: {
+                count: stalePaymentsSnap.size,
+                sample: stalePaymentsSnap.docs.slice(0, 20).map((d) => {
+                    const row = d.data();
+                    return {
+                        id: d.id,
+                        paymentMethod: (0, assistantHelpers_1.oneOf)(row.paymentMethod, PAYMENT_METHODS) || "other",
+                        amount: (0, assistantHelpers_1.money)(row.totalAmount != null ? row.totalAmount : row.amount),
+                        note: (0, assistantHelpers_1.cut)(row.lastSweptNote, 160),
+                    };
+                }),
+                fix: "أخطر بند: دفعة لم تُحسم أسبوعاً. راجعها في لوحة البوابة — قد يكون عميل خُصم منه بلا طلب",
+            },
         },
     };
 };

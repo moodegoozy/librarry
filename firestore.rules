@@ -108,11 +108,12 @@ service cloud.firestore {
              && (!('building' in request.resource.data.address) || !(request.resource.data.address.building is string) || request.resource.data.address.building.size() <= 400)
              && (!('nationalAddress' in request.resource.data.address) || !(request.resource.data.address.nationalAddress is string) || request.resource.data.address.nationalAddress.size() <= 400)
            ))
-        // 'paid' من المتصفح مسار تمارا/تابي وحده: بقيّة البوابات يؤكّدها
-        // الخادم في pending_payments قبل أن ينشئ الطلب أصلاً.
+        // لا 'paid' من المتصفح أبداً. كل بوابة — تمارا وتابي آخرها —
+        // يؤكّدها الخادم ويكتب الطلب بنفسه من pending_payments، ولم يبقَ
+        // للمتصفح إلا الدفع عند الاستلام والحوالة، وهما لا يُرسلان
+        // paymentStatus إطلاقاً. فمن كتبه هنا مُلفِّق.
         && (!('paymentStatus' in request.resource.data)
-            || request.resource.data.paymentStatus != 'paid'
-            || request.resource.data.paymentMethod in ['tamara', 'tabby']);
+            || request.resource.data.paymentStatus == 'pending');
       allow update: if isAdmin();
       allow delete: if isAdmin();
     }
