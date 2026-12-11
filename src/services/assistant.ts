@@ -24,15 +24,72 @@ export interface AssistantUsage {
   cacheWorking: boolean;
 }
 
+export interface ProposalRow {
+  productId: string;
+  name?: string;
+  from?: unknown;
+  to?: unknown;
+  /** below_cost | big_jump */
+  flag?: string;
+  cost?: number;
+  /** الاعتماد يُزيل السعر المشطوب لهذا المنتج (oldFrom) لأنه لم يعد أعلى */
+  clearOldPrice?: boolean;
+  oldFrom?: number;
+}
+
+export interface AssistantActionResult {
+  ok?: boolean;
+  summary?: string;
+  actionId?: string;
+  /** نتيجة تراجع: الأثر الذي أُلغي — لا زرّ تراجع عليها */
+  undoneActionId?: string;
+  alreadyUndone?: boolean;
+  repeated?: boolean;
+  productId?: string;
+  orderId?: string;
+  /** توجيه الخادم: الإيميل خرج، السلال بسعرها… */
+  serverNote?: string;
+  /** اقتراح ينتظر اعتماد المالك — لم يُطبَّق منه شيء */
+  proposed?: boolean;
+  proposalId?: string;
+  kind?: string;
+  title?: string;
+  reason?: string;
+  rows?: ProposalRow[];
+  count?: number;
+  flaggedCount?: number;
+  skipped?: { productId: string; name?: string; reason?: string }[];
+  images?: string[];
+  /** كل ما يكتبه الاعتماد ولا يظهر في العنوان */
+  details?: string[];
+  /** وصف منتجٍ جديد كاملاً */
+  description?: string;
+  /** false: الإلغاء نهائي — لا زرّ تراجع */
+  reversible?: boolean;
+  /** تراجعٌ عن دفعة أُرجع بعضها: الأثر يبقى قابلاً لإعادة المحاولة */
+  partial?: boolean;
+  restored?: number;
+  remaining?: number;
+}
+
 export interface AssistantAction {
   tool: string;
-  result: {
-    ok?: boolean;
-    actionId?: string;
-    productId?: string;
-    summary?: string;
-    alreadyUndone?: boolean;
-  };
+  result: AssistantActionResult;
+}
+
+export interface ProposalDecision {
+  ok?: boolean;
+  /** applied | rejected | expired */
+  status: string;
+  summary?: string;
+  actionId?: string | null;
+  undoneActionId?: string;
+  already?: boolean;
+  /** false: الإلغاء نهائي — لا زرّ تراجع */
+  reversible?: boolean;
+  partial?: boolean;
+  /** توجيه الخادم بعد التنفيذ: «التراجع نفسه أرسل للعميل إيميلاً»… */
+  serverNote?: string;
 }
 
 export interface AssistantReply {
@@ -63,6 +120,46 @@ export async function askAssistant(
 
   return result.data;
 }
+
+/**
+ * زرّا «اعتمد/ألغِ» و«تراجع» يناديان الخادم مباشرة لا عبر النموذج: القرار
+ * للمالك، ولا يُدفع عنهما رمز. والمهلة الافتراضية تكفي — لا حلقة أدوات هنا.
+ */
+export async function decideAssistantProposal(
+  proposalId: string,
+  approve: boolean,
+): Promise<ProposalDecision> {
+  const fn = httpsCallable<
+    { proposalId: string; approve: boolean },
+    ProposalDecision
+  >(functions, "assistantApprove");
+  const result = await fn({ proposalId, approve });
+  return result.data;
+}
+
+export async function undoAssistantAction(
+  actionId: string,
+): Promise<AssistantActionResult> {
+  const fn = httpsCallable<{ actionId: string }, AssistantActionResult>(
+    functions,
+    "assistantUndo",
+  );
+  const result = await fn({ actionId });
+  return result.data;
+}
+
+/** تسميات النموذج والتفكير — مصدر واحد للوحة المساعد ولصفحة الإعدادات */
+export const MODEL_LABELS: Record<string, string> = {
+  "claude-opus-5-5": "الأقوى — Opus",
+  "claude-sonnet-5-5": "متوازن — Sonnet",
+  "claude-haiku-5-5": "الأرخص — Haiku",
+};
+
+export const EFFORT_LABELS: Record<string, string> = {
+  low: "سريع واقتصادي",
+  medium: "متوسط",
+  high: "تحليل أعمق",
+};
 
 export interface AssistantSettings {
   hasApiKey: boolean;

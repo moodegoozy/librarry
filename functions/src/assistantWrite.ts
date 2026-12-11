@@ -5,22 +5,49 @@ import { clampInt, cut, normalizeArabic, safeId } from "./assistantHelpers";
 /**
  * أدوات التعديل.
  *
- * البوابة ليست على الحجم بل على قابلية الرجوع: كل أداة هنا تعدّل مستند
- * منتج واحداً في حقول نصية أو ترتيب صور، وتحفظ نسخة «قبل» في
- * assistantActions فيرجع التعديل بضغطة واحدة.
+ * طلب صاحب المتجر صريحاً أن يعدّل المساعد كل شيء: النصوص والتصنيف والصور
+ * والسعر والمخزون، وينشئ المنتجات، ويغيّر حالة الطلبات، ويعدّل بالجملة.
+ * فالسؤال ليس «هل يُسمح» بل «كيف يبقى قابلاً للرجوع وفي يد المالك»:
  *
- * ما لا توجد له أداة بتاتاً — وهذا مقصود، لا نقص:
- *  • السعر والسعر القديم: خطأ صفر واحد يبيع المتجر بالخطأ، والتصحيح
- *    لا يسترد طلباً وصل بسعر غلط. تُعدّل من /dashboard/products.
- *  • المخزون: يملكه الخادم (onOrderCreated ينقصه، ومرايا المورد
- *    وCJ تزامنه) وأي كتابة هنا تصارع تلك المشغّلات.
- *  • الطلبات والمستحقات والتسويات والإعدادات والمستخدمون: مال وصلاحيات.
- *  • التعديل الجماعي: يمر على وظيفة دفعات بمراجعة قبل/بعد، لا على محادثة.
+ * ١) كل كتابة تحفظ «قبل» و«بعد» في assistantActions داخل المعاملة نفسها،
+ *    والتراجع يقارن الحاضر بـ«بعد» قبل أن يكتب: تعديلٌ جاء بعده — يدوياً، أو
+ *    من م5زن أو مورد أو CJ، أو بيعٌ أنقص المخزون — لا يُمحى بصمت، بل يُرفض
+ *    التراجع بالأرقام. (إرجاع المخزون بالفرق كان يفترض أن كل تغيّرٍ بيع، وم5زن
+ *    والمورد يكتبانه قيمةً مطلقة، فتخرج أرقامٌ لا وجود لها وتنتقل إلى المورد.)
+ *
+ * ٢) ما يتجاوز حرساً لا يُنفَّذ بل يصير اقتراحاً في assistantProposals،
+ *    يظهر في اللوحة ببطاقة وزرّ «اعتمد». الزرّ نداءٌ مباشر من متصفح المالك
+ *    إلى assistantApprove — لا يمرّ بالنموذج، فلا نصٌّ مدسوس في وصف منتج من
+ *    CJ أو في ملاحظة عميل يملك أن يعتمد شيئاً. الاقتراح دائماً لـ:
+ *      • كل تعديل جماعي، وكل إنشاء منتج
+ *      • سعر عند تكلفة المورد أو تحتها، أو قفزة تحت الخُمس أو فوق خمسة أضعاف
+ *      • نقل إلى تصنيف رقمي (يُسقط الشحن عن السلّة كلها)
+ *      • حالة طلب غير الخطوة الطبيعية التالية (تسليم، إلغاء، رجوع)
+ *      • تراجعُ النموذج عن دفعة جماعية، أو إنشاء، أو حالة طلب، أو تعديلٍ
+ *        اعتمده المالك، أو سعرٍ يعود خارج الحرس، أو تصنيفٍ يعود رقمياً —
+ *        التراجع تعديلٌ كغيره، فيمرّ بالحرس نفسه. وزرّ «تراجع» في اللوحة
+ *        (assistantUndo) مباشر: هو المالك نفسه.
+ *    ولا أعلام تجاوز في أدوات النموذج: العلم الذي يضعه النموذج يضعه أيضاً
+ *    من يُملي عليه من داخل البيانات.
+ *
+ * ٣) سعرٌ واحد لكل منتج في كل رسالة: حرس القفزة نسبيٌّ إلى السعر الحاضر،
+ *    فسلسلة نداءات في جولة واحدة كانت تنزل ٥٠٠ ← ١٠١ ← ٢١ ← ٥ بلا اقتراح.
+ *
+ * وما يبقى بلا أداة، لأنه عطبٌ في الحسابات لا تفضيلُ أمان:
+ *  • paymentStatus تكتبه البوابات وحدها. طلب نقدي يُوسم «مدفوع» يُحسب
+ *    مرتين في الإيراد (isRevenue يعدّ النقدي المُسلَّم محصّلاً أصلاً).
+ *  • سعر المنتج ذي المتغيّرات المسعّرة: صفحة المنتج تبيع بسعر المتغيّر،
+ *    فتعديل السعر العلوي وحده يغيّر البطاقة ولا يغيّر ما يُدفع.
+ *  • رابط التتبّع: يصل العميلَ زرّاً في إيميل المتجر ورابطاً في صفحة طلبه،
+ *    والنموذج قد يُملى عليه رابطٌ من وصف منتج. الرقم وحده يُكتب، ورابطٌ قديم
+ *    لرقمٍ تغيّر يُزال.
+ *  • المستحقات والتسويات والإعدادات والمستخدمون.
  */
 
 const db = () => admin.firestore();
+type Dict = Record<string, unknown>;
 
-/** الحقول الوحيدة التي يجوز لأي أداة أن تكتبها في products */
+/** الحقول الوحيدة التي يجوز لأي أداة — أو أي تراجع — أن يكتبها في products */
 const WRITABLE_PRODUCT_FIELDS = [
   "name",
   "nameEn",
@@ -31,19 +58,179 @@ const WRITABLE_PRODUCT_FIELDS = [
   "shipsToSAReason",
   "images",
   "needsTranslation",
+  "price",
+  "oldPrice",
+  "stock",
+  "featured",
 ];
 
-type Dict = Record<string, unknown>;
+/**
+ * وفي orders: الحالة والتتبّع فقط — وهي بالضبط ما يقرؤه إيميل الحالة
+ * (onOrderUpdated ← sendOrderStatusUpdateEmail).
+ */
+const WRITABLE_ORDER_FIELDS = ["status", "trackingNumber", "trackingUrl"];
+
+const ORDER_STATUSES = [
+  "pending",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+];
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: "قيد الانتظار",
+  processing: "قيد التجهيز",
+  shipped: "تم الشحن",
+  delivered: "تم التسليم",
+  cancelled: "ملغى",
+};
+
+/** الخطوة الطبيعية التالية وحدها تُطبَّق فوراً؛ غيرها اقتراح */
+const NEXT_STATUS: Record<string, string> = {
+  pending: "processing",
+  processing: "shipped",
+};
+
+/** الحالات التي يرسل لها onOrderUpdated إيميلاً — القائمة نفسها في index.ts */
+const EMAILED_STATUSES = ["processing", "shipped", "delivered", "cancelled"];
+
+const FIELD_LABELS: Record<string, string> = {
+  name: "الاسم",
+  nameEn: "الاسم الإنجليزي",
+  description: "الوصف",
+  category: "التصنيف",
+  subcategory: "التصنيف الفرعي",
+  shipsToSA: "الظهور",
+  shipsToSAReason: "سبب الإخفاء",
+  images: "الصور",
+  needsTranslation: "الترجمة",
+  price: "السعر",
+  oldPrice: "السعر المشطوب",
+  stock: "المخزون",
+  featured: "مميّز",
+  status: "الحالة",
+  trackingNumber: "رقم التتبّع",
+  trackingUrl: "رابط التتبّع",
+};
+
+/** شبكة الأمان بالاسم، كما في src/utils/shipping.ts */
+const DIGITAL_CATEGORY_NAMES = ["بطاقات الشحن", "البطاقات الرقمية"];
+
+/**
+ * صور منتج جديد من مصادر المتجر المعروفة فقط: تخزين المتجر، وCJ،
+ * وAliExpress، وأمازون. بطاقة الاقتراح تعرض الصور قبل الاعتماد، وصورةٌ من
+ * مضيف مجهول قد تكون بكسل تتبّع يكشف عنوان المدير.
+ */
+const IMAGE_HOSTS = [
+  "firebasestorage.googleapis.com",
+  "cjdropshipping.com",
+  "alicdn.com",
+  "media-amazon.com",
+  "ssl-images-amazon.com",
+];
+
+const MAX_PRICE = 1000000;
+const MAX_STOCK = 100000;
+/** ١٠٠ منتج + أثر + الاقتراح < حدّ الـ٥٠٠ كتابة في المعاملة */
+const MAX_BULK = 100;
+/** اقتراحٌ يُعتمد بعد ربع ساعة لم يعد يصف المتجر كما هو */
+const PROPOSAL_TTL_MS = 15 * 60 * 1000;
 
 export interface WriteContext {
   uid: string;
   conversationId: string;
   opId: string;
+  /** منتجات تغيّر سعرها في هذه الرسالة — سعرٌ واحد لكل منتج في كل رسالة */
+  pricedThisTurn: Set<string>;
 }
 
-const assertWritable = (fields: string[]): void => {
+interface ActionCtx {
+  uid: string;
+  conversationId: string;
+  opId: string;
+}
+
+// ==================== محلّلات صارمة ====================
+//
+// لا clampInt في الكتابة: قصْرُ القيمة إلى الحدّ يكتب رقماً لم يطلبه أحد
+// ويبلّغ بنجاح. -5 كانت تصير صفراً، و٢٥٠ ألفاً تصير مئة ألف، وtrue تصير ١.
+
+const bad = (message: string): functions.https.HttpsError =>
+  new functions.https.HttpsError("invalid-argument", message);
+
+const refuse = (message: string): functions.https.HttpsError =>
+  new functions.https.HttpsError("failed-precondition", message);
+
+const notFound = (message: string): functions.https.HttpsError =>
+  new functions.https.HttpsError("not-found", message);
+
+/** رقمٌ أو نصٌّ رقمي فقط — لا true ولا [50] ولا "" */
+const numeric = (value: unknown): number => {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && /^\s*-?\d+(\.\d+)?\s*$/.test(value)) {
+    return Number(value);
+  }
+  return NaN;
+};
+
+/** مبلغ بالريال: يُدوَّر أولاً ثم يُفحص، فـ٠٫٠٠٣ لا تمرّ صفراً */
+const parseMoney = (value: unknown, label: string): number => {
+  const rounded = Math.round(numeric(value) * 100) / 100;
+  if (!(rounded > 0)) throw bad(`${label} مطلوب رقماً أكبر من صفر`);
+  if (rounded > MAX_PRICE) {
+    throw bad(`${label} أكبر من الحدّ المسموح (${MAX_PRICE})`);
+  }
+  return rounded;
+};
+
+/** كمية مطلقة: عدد صحيح من صفر إلى الحدّ، وإلا رفضٌ صريح */
+const parseStock = (value: unknown): number => {
+  const n = numeric(value);
+  if (!Number.isInteger(n) || n < 0 || n > MAX_STOCK) {
+    throw bad(
+      `الكمية عدد صحيح بين صفر و${MAX_STOCK} — وهي القيمة الجديدة كاملة لا مقدار التغيير`,
+    );
+  }
+  return n;
+};
+
+const parseBool = (value: unknown, label: string): boolean => {
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  throw bad(`${label} يجب أن يكون true أو false`);
+};
+
+/** رقم تتبّع: حروف لاتينية وأرقام وشرطة — يُطبع في HTML إيميل العميل */
+const parseTracking = (value: unknown): string => {
+  const v = String(value == null ? "" : value).trim();
+  if (!/^[A-Za-z0-9-]{4,40}$/.test(v)) {
+    throw bad("رقم التتبّع من ٤ إلى ٤٠ حرفاً لاتينياً أو رقماً أو شرطة");
+  }
+  return v;
+};
+
+/**
+ * رابط https مُطبَّع — لصور المنتج الجديد، والبطاقة تعرضها. href لا النص
+ * الخام: المحلّل يرمّز " و< و>.
+ */
+const parseHttpsUrl = (value: unknown, label: string): URL => {
+  const v = String(value == null ? "" : value).trim();
+  let url: URL | null = null;
+  try {
+    url = new URL(v);
+  } catch (e) {
+    url = null;
+  }
+  if (!url || url.protocol !== "https:" || url.href.length > 900) {
+    throw bad(`${label} يجب أن يكون رابط https صالحاً`);
+  }
+  return url;
+};
+
+const assertWritable = (fields: string[], allowed: string[]): void => {
   for (const f of fields) {
-    if (WRITABLE_PRODUCT_FIELDS.indexOf(f) < 0) {
+    if (allowed.indexOf(f) < 0) {
       throw new functions.https.HttpsError(
         "permission-denied",
         `الحقل ${f} غير مسموح للمساعد بتعديله`,
@@ -52,78 +239,306 @@ const assertWritable = (fields: string[]): void => {
   }
 };
 
-/** يمنع تطبيق نفس نداء الأداة مرتين لو أُعيدت الحلقة */
-const alreadyApplied = async (opId: string): Promise<Dict | null> => {
-  const snap = await db()
-    .collection("assistantActions")
-    .where("opId", "==", opId)
-    .limit(1)
-    .get();
-
-  if (snap.empty) return null;
-
-  return { actionId: snap.docs[0].id, repeated: true };
+const pick = (src: Dict, fields: string[]): Dict => {
+  const out: Dict = {};
+  for (const f of fields) out[f] = src[f] === undefined ? null : src[f];
+  return out;
 };
 
-/**
- * الكتابة الوحيدة في هذا الملف: تقرأ المستند، تبني «قبل» من الحقول
- * الملموسة وحدها، تكتب، ثم تسجّل الأثر.
- */
-const applyProductChange = async (
-  productId: string,
-  patch: Dict,
-  summary: string,
-  ctx: WriteContext,
-): Promise<Dict> => {
-  const fields = Object.keys(patch);
-  assertWritable(fields);
+/** مقارنة قيمة حاضرة بقيمة محفوظة — المصفوفات (الصور) بالمحتوى */
+const sameValue = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(a === undefined ? null : a) ===
+  JSON.stringify(b === undefined ? null : b);
 
-  const repeated = await alreadyApplied(ctx.opId);
-  if (repeated) return { ok: true, ...repeated, summary };
+const nameOf = (p: Dict): string => cut(p.name || p.nameEn, 90);
 
-  const ref = db().doc(`products/${productId}`);
-  const snap = await ref.get();
-  const current = snap.data() as Dict | undefined;
+// ==================== المال: التكلفة والمتغيّرات ====================
 
-  if (!current) {
-    throw new functions.https.HttpsError("not-found", "المنتج غير موجود");
-  }
+/** cjSourcePrice بالدولار (cjImportProducts يكتبه كذلك) — يُحوَّل قبل المقارنة */
+const usdToSar = async (): Promise<number> => {
+  const snap = await db().doc("settings/cjDropshipping").get();
+  const rate = Number((snap.data() || {}).usdToSar);
+  return isFinite(rate) && rate > 0 ? rate : 3.75;
+};
 
-  const before: Dict = {};
-  for (const f of fields) {
-    before[f] = current[f] === undefined ? null : current[f];
-  }
+/** تكلفة الوحدة بالريال: سعر المورد، وإلا مصدر CJ محوّلاً، وإلا لا تكلفة معروفة */
+const costSar = (product: Dict, rate: number): number => {
+  const supplier = Number(product.supplierPrice);
+  if (isFinite(supplier) && supplier > 0) return supplier;
+  const cj = Number(product.cjSourcePrice);
+  if (isFinite(cj) && cj > 0) return Math.round(cj * rate * 100) / 100;
+  return 0;
+};
 
-  await ref.update({
-    ...patch,
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+/** متغيّرات بأسعارها: صفحة المنتج تبيع بسعر المتغيّر لا بالسعر العلوي */
+const hasVariantPrices = (p: Dict): boolean =>
+  Array.isArray(p.variants) &&
+  (p.variants as unknown[]).some((v) => {
+    const price = v && typeof v === "object" ? (v as Dict).price : undefined;
+    return price !== undefined && price !== null && price !== "";
   });
 
-  const action = await db()
-    .collection("assistantActions")
-    .add({
-      opId: ctx.opId,
-      conversationId: ctx.conversationId,
-      uid: ctx.uid,
-      collection: "products",
-      docId: productId,
-      productName: cut(current.name || current.nameEn, 90),
+const VARIANT_REFUSAL =
+  "للمنتج متغيّرات لكلٍّ منها سعره، وصفحة المنتج تبيع بسعر المتغيّر — " +
+  "تعديل السعر العلوي يغيّر البطاقة ولا يغيّر ما يُدفع. عدّله من صفحة المنتجات";
+
+// ==================== التصنيف: معرّف أو اسم ====================
+
+interface ResolvedCategory {
+  id: string;
+  name: string;
+  /** كل صيغة قد تُخزَّن في products.category: المعرّف والاسمان */
+  forms: string[];
+  digital: boolean;
+  subcategories: string[];
+}
+
+/**
+ * التصنيف في المنتج معرّفٌ إن كُتب من اللوحة، واسمٌ إن كتبه م5زن. فالحلّ
+ * يُرجع المعرّف للكتابة، وكل الصيغ للتصفية، وهل هو رقمي.
+ */
+const loadCategoryMatch = async (
+  input: unknown,
+): Promise<{ match: ResolvedCategory | null; names: string[] }> => {
+  const wanted = normalizeArabic(cut(input, 120));
+  const names: string[] = [];
+  if (!wanted) return { match: null, names };
+
+  const cats = await db().collection("categories").get();
+  for (const doc of cats.docs) {
+    const d = doc.data() as Dict;
+    names.push(`${cut(d.name, 40)} (${doc.id})`);
+    if (
+      normalizeArabic(doc.id) === wanted ||
+      normalizeArabic(d.name) === wanted ||
+      normalizeArabic(d.nameEn) === wanted
+    ) {
+      const forms = [doc.id];
+      if (typeof d.name === "string" && d.name) forms.push(d.name);
+      if (typeof d.nameEn === "string" && d.nameEn) forms.push(d.nameEn);
+      const digital =
+        d.noShipping === true ||
+        DIGITAL_CATEGORY_NAMES.some(
+          (n) => normalizeArabic(n) === normalizeArabic(d.name),
+        );
+      const subs = Array.isArray(d.subcategories) ? d.subcategories : [];
+      return {
+        match: {
+          id: doc.id,
+          name: cut(d.name || d.nameEn || doc.id, 60),
+          forms,
+          digital,
+          subcategories: subs.map((x) => String(x)),
+        },
+        names,
+      };
+    }
+  }
+
+  return { match: null, names };
+};
+
+const resolveCategory = async (input: unknown): Promise<ResolvedCategory> => {
+  if (!normalizeArabic(cut(input, 120))) throw bad("التصنيف مطلوب");
+  const { match, names } = await loadCategoryMatch(input);
+  if (match) return match;
+
+  throw refuse(
+    `لا يوجد تصنيف "${cut(input, 60)}" — المساعد لا ينشئ تصنيفات. ` +
+      `الموجود: ${names.slice(0, 40).join("، ")}`,
+  );
+};
+
+/** تصنيفٌ رقمي؟ — معرّفاً أو اسماً، وبشبكة الأسماء إن لم يُوجد */
+const isDigitalCategory = async (input: unknown): Promise<boolean> => {
+  const { match } = await loadCategoryMatch(input);
+  if (match) return match.digital;
+  const wanted = normalizeArabic(cut(input, 120));
+  return DIGITAL_CATEGORY_NAMES.some((n) => normalizeArabic(n) === wanted);
+};
+
+// ==================== التكرار والأثر ====================
+
+/** نداء أداة أُعيد بعد انقطاع: لا يُطبَّق ولا يُقترح مرتين */
+const alreadyDone = async (opId: string): Promise<Dict | null> => {
+  const [actions, proposals] = await Promise.all([
+    db().collection("assistantActions").where("opId", "==", opId).limit(1).get(),
+    db().collection("assistantProposals").where("opId", "==", opId).limit(1).get(),
+  ]);
+  if (!actions.empty) {
+    return { ok: true, repeated: true, actionId: actions.docs[0].id };
+  }
+  if (!proposals.empty) {
+    return {
+      ok: true,
+      repeated: true,
+      proposed: true,
+      proposalId: proposals.docs[0].id,
+    };
+  }
+  return null;
+};
+
+interface ActionMeta {
+  kind: "update" | "create" | "bulk";
+  collection: "products" | "orders";
+  docId: string;
+  label: string;
+  summary: string;
+  before?: Dict | null;
+  after?: Dict | null;
+  targets?: Dict[] | null;
+}
+
+/** الأثر يُكتب في المعاملة نفسها: لا تعديلٌ بلا أثر، ولا أثرٌ بلا تعديل */
+const recordAction = (
+  tx: admin.firestore.Transaction,
+  ctx: ActionCtx,
+  meta: ActionMeta,
+): string => {
+  const ref = db().collection("assistantActions").doc();
+  tx.set(ref, {
+    opId: ctx.opId,
+    conversationId: ctx.conversationId,
+    uid: ctx.uid,
+    kind: meta.kind,
+    collection: meta.collection,
+    docId: meta.docId,
+    productName: cut(meta.label, 90),
+    summary: meta.summary,
+    before: meta.before === undefined ? null : meta.before,
+    after: meta.after === undefined ? null : meta.after,
+    targets: meta.targets === undefined ? null : meta.targets,
+    undone: false,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+  return ref.id;
+};
+
+const stamp = () => ({
+  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+});
+
+/**
+ * تعديل مستند واحد: قراءة، «قبل»، كتابة، أثر — في معاملة واحدة.
+ *
+ * وexpect يُعيد على قراءة المعاملة الفحصَ الذي بُني عليه القرار: بين القراءة
+ * الأولى والمعاملة قد يلغي مديرٌ آخر الطلب، أو يدفع م5زن سعراً جديداً، فيُكتب
+ * «قيد التجهيز» فوق «ملغى» أو يُقاس حرس القفزة على سعرٍ لم يعد موجوداً.
+ */
+const applyChange = async (
+  collection: "products" | "orders",
+  docId: string,
+  patch: Dict,
+  summary: string,
+  ctx: ActionCtx,
+  expect?: (current: Dict) => void,
+): Promise<Dict> => {
+  const fields = Object.keys(patch);
+  const isOrder = collection === "orders";
+  assertWritable(fields, isOrder ? WRITABLE_ORDER_FIELDS : WRITABLE_PRODUCT_FIELDS);
+
+  const repeated = await alreadyDone(ctx.opId);
+  if (repeated) return { ...repeated, summary };
+
+  const ref = db().doc(`${collection}/${docId}`);
+  return db().runTransaction(async (tx) => {
+    const current = (await tx.get(ref)).data() as Dict | undefined;
+    if (!current) throw notFound(isOrder ? "الطلب غير موجود" : "المنتج غير موجود");
+    if (expect) expect(current);
+
+    tx.update(ref, { ...patch, ...stamp() });
+    const actionId = recordAction(tx, ctx, {
+      kind: "update",
+      collection,
+      docId,
+      label: isOrder ? `طلب ${docId}` : nameOf(current),
       summary,
-      before,
+      before: pick(current, fields),
       after: patch,
-      undone: false,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
+
+    return {
+      ok: true,
+      actionId,
+      [isOrder ? "orderId" : "productId"]: docId,
+      summary,
+      changed: fields,
+    };
+  });
+};
+
+const readDoc = async (path: string, missing: string): Promise<Dict> => {
+  const d = (await db().doc(path).get()).data() as Dict | undefined;
+  if (!d) throw notFound(missing);
+  return d;
+};
+
+// ==================== الاقتراحات ====================
+
+type ProposalKind =
+  | "price"
+  | "bulk"
+  | "order_status"
+  | "create_product"
+  | "category"
+  | "undo";
+
+interface ProposalView {
+  title: string;
+  reason?: string;
+  rows?: Dict[];
+  count?: number;
+  flaggedCount?: number;
+  skipped?: Dict[];
+  images?: string[];
+  /** كل حقلٍ يكتبه الاعتماد ولا يظهر في العنوان — ما لا يراه المالك لا يُعتمد */
+  details?: string[];
+  /** وصف المنتج الجديد كاملاً، يُطوى في البطاقة */
+  description?: string;
+}
+
+const propose = async (
+  ctx: ActionCtx,
+  kind: ProposalKind,
+  payload: Dict,
+  view: ProposalView,
+): Promise<Dict> => {
+  const repeated = await alreadyDone(ctx.opId);
+  if (repeated) return repeated;
+
+  // لا undefined داخل مستند Firestore
+  const cleanView: Dict = {};
+  for (const [k, v] of Object.entries(view)) {
+    if (v !== undefined) cleanView[k] = v;
+  }
+
+  const ref = await db().collection("assistantProposals").add({
+    uid: ctx.uid,
+    conversationId: ctx.conversationId,
+    opId: ctx.opId,
+    kind,
+    payload,
+    view: cleanView,
+    status: "open",
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    expiresAtMs: Date.now() + PROPOSAL_TTL_MS,
+  });
 
   return {
     ok: true,
-    actionId: action.id,
-    productId,
-    summary,
-    changed: fields,
-    undoHint: "للرجوع: undo_change بمعرّف الأثر",
+    proposed: true,
+    proposalId: ref.id,
+    kind,
+    ...cleanView,
+    serverNote:
+      "لم يُطبَّق شيء. هذا اقتراحٌ يظهر لصاحب المتجر في اللوحة ببطاقة وزرّ " +
+      "«اعتمد» صالحٍ ربع ساعة، وهو وحده يعتمده — لا أداة لك لذلك. قل له ما " +
+      "تقترحه ولماذا، ولا تقل إنه تمّ.",
   };
 };
+
+// ==================== أدوات المنتج ====================
 
 export const updateProductText = async (
   args: Dict,
@@ -135,12 +550,7 @@ export const updateProductText = async (
 
   if (args.name !== undefined) {
     const name = cut(args.name, 120);
-    if (name.length < 3) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "الاسم قصير جداً",
-      );
-    }
+    if (name.length < 3) throw bad("الاسم قصير جداً");
     patch.name = name;
     parts.push("الاسم");
     // الاسم الجديد عربي ⇒ لم يبقَ ما يُترجم
@@ -157,19 +567,9 @@ export const updateProductText = async (
     parts.push("الوصف");
   }
 
-  if (parts.length === 0) {
-    throw new functions.https.HttpsError(
-      "invalid-argument",
-      "لا يوجد حقل لتعديله",
-    );
-  }
+  if (parts.length === 0) throw bad("لا يوجد حقل لتعديله");
 
-  return applyProductChange(
-    productId,
-    patch,
-    `تعديل ${parts.join(" و")}`,
-    ctx,
-  );
+  return applyChange("products", productId, patch, `تعديل ${parts.join(" و")}`, ctx);
 };
 
 export const setProductCategory = async (
@@ -177,47 +577,45 @@ export const setProductCategory = async (
   ctx: WriteContext,
 ): Promise<Dict> => {
   const productId = safeId(args.product_id, "معرّف المنتج");
-  const categoryId = safeId(args.category_id, "معرّف التصنيف");
-
-  const catSnap = await db().doc(`categories/${categoryId}`).get();
-  const cat = catSnap.data() as Dict | undefined;
-
-  if (!cat) {
-    throw new functions.https.HttpsError(
-      "not-found",
-      "التصنيف غير موجود — المساعد لا ينشئ تصنيفات",
-    );
-  }
-
-  // تصنيف رقمي يُسقط الشحن عن السلة كلها، فنقله خطأً يمنح شحناً مجانياً
-  if (cat.noShipping === true && args.confirm_digital !== true) {
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      `«${cut(cat.name, 40)}» تصنيف رقمي يُلغي الشحن — أكّد النقل صراحة`,
-    );
-  }
-
-  const patch: Dict = { category: categoryId };
+  const cat = await resolveCategory(args.category_id);
+  const patch: Dict = { category: cat.id };
 
   if (args.subcategory !== undefined) {
     const sub = cut(args.subcategory, 60);
-    const subs = Array.isArray(cat.subcategories) ? cat.subcategories : [];
-    const known = subs.map((s) => normalizeArabic(s));
-
+    const known = cat.subcategories.map((s) => normalizeArabic(s));
     if (sub && known.indexOf(normalizeArabic(sub)) < 0) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "التصنيف الفرعي غير موجود في هذا التصنيف",
-      );
+      throw bad("التصنيف الفرعي غير موجود في هذا التصنيف");
     }
-
     patch.subcategory = sub;
   }
 
-  return applyProductChange(
+  // تصنيف رقمي يُسقط الشحن عن السلّة كلها: نقلٌ خاطئ شحنٌ مجاني على حساب المتجر
+  if (cat.digital) {
+    const product = await readDoc(`products/${productId}`, "المنتج غير موجود");
+    return propose(
+      ctx,
+      "category",
+      { productId, patch },
+      {
+        title: `نقل «${nameOf(product)}» إلى «${cat.name}»`,
+        reason: "تصنيف رقمي: سلّةٌ كل ما فيها من هذا التصنيف تُشحن مجاناً",
+        details:
+          patch.subcategory === undefined
+            ? undefined
+            : patch.subcategory
+              ? [`التصنيف الفرعي: ${patch.subcategory}`]
+              : product.subcategory
+                ? ["ويُزال التصنيف الفرعي"]
+                : undefined,
+      },
+    );
+  }
+
+  return applyChange(
+    "products",
     productId,
     patch,
-    `نقل إلى تصنيف «${cut(cat.name, 40)}»`,
+    `نقل إلى تصنيف «${cat.name}»`,
     ctx,
   );
 };
@@ -227,17 +625,10 @@ export const setProductVisibility = async (
   ctx: WriteContext,
 ): Promise<Dict> => {
   const productId = safeId(args.product_id, "معرّف المنتج");
+  const visible = parseBool(args.visible, "visible");
 
-  if (typeof args.visible !== "boolean") {
-    throw new functions.https.HttpsError(
-      "invalid-argument",
-      "visible يجب أن يكون true أو false",
-    );
-  }
-
-  const visible = args.visible === true;
-
-  return applyProductChange(
+  return applyChange(
+    "products",
     productId,
     {
       shipsToSA: visible,
@@ -249,14 +640,18 @@ export const setProductVisibility = async (
 };
 
 const readImages = async (productId: string): Promise<string[]> => {
-  const snap = await db().doc(`products/${productId}`).get();
-  const d = snap.data() as Dict | undefined;
-
-  if (!d) {
-    throw new functions.https.HttpsError("not-found", "المنتج غير موجود");
-  }
-
+  const d = await readDoc(`products/${productId}`, "المنتج غير موجود");
   return (Array.isArray(d.images) ? d.images : []).map((v) => String(v));
+};
+
+/** الترتيب الجديد حُسب من قائمةٍ بعينها — إن تغيّرت فهو ترتيبٌ لصورٍ أخرى */
+const sameImages = (images: string[]) => (current: Dict) => {
+  const now = (Array.isArray(current.images) ? current.images : []).map((v) =>
+    String(v),
+  );
+  if (!sameValue(now, images)) {
+    throw refuse("صور المنتج تغيّرت للتوّ — أعد قراءتها ثم أعد المحاولة");
+  }
 };
 
 export const setMainImage = async (
@@ -266,13 +661,8 @@ export const setMainImage = async (
   const productId = safeId(args.product_id, "معرّف المنتج");
   const images = await readImages(productId);
 
-  // لا clampInt هنا: وظيفته حدود الصفحات والأعداد. قصْر رقم صورة خارج
-  // النطاق إلى آخر صورة يرفع صورة لم يطلبها أحد ويبلّغ بنجاح كاذب
-  // ("جعل الصورة رقم ٥ رئيسية" لطلب كان على رقم ٩٩).
-  //
-  // والفحص على النوع قبل التحويل لا بعده: Number(null) وNumber("")
-  // وNumber(false) كلها صفر، فيُقال للمالك "الصورة مرتبة أصلاً" عن طلب
-  // لم يُفهم أصلاً، وNumber(true) واحد فتُرفع الصورة الثانية بلا سبب.
+  // الفحص على النوع قبل التحويل: Number(null) وNumber("") وNumber(false)
+  // كلها صفر، وNumber(true) واحد — فتُرفع صورة لم يطلبها أحد بنجاحٍ كاذب.
   const raw = args.image_index;
   const index =
     typeof raw === "number" && Number.isInteger(raw)
@@ -281,24 +671,11 @@ export const setMainImage = async (
         ? Number(raw)
         : -1;
 
-  if (index < 0) {
-    throw new functions.https.HttpsError(
-      "invalid-argument",
-      "رقم الصورة مطلوب عدداً صحيحاً يبدأ من صفر",
-    );
-  }
-
+  if (index < 0) throw bad("رقم الصورة مطلوب عدداً صحيحاً يبدأ من صفر");
   if (images.length < 2) {
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      "المنتج لا يملك صوراً كافية لإعادة الترتيب",
-    );
+    throw refuse("المنتج لا يملك صوراً كافية لإعادة الترتيب");
   }
-
-  if (index < 0 || index >= images.length) {
-    throw new functions.https.HttpsError("invalid-argument", "رقم صورة خارج النطاق");
-  }
-
+  if (index >= images.length) throw bad("رقم صورة خارج النطاق");
   if (index === 0) {
     return { ok: true, productId, summary: "الصورة مرتبة أصلاً", changed: [] };
   }
@@ -307,11 +684,13 @@ export const setMainImage = async (
   const picked = next.splice(index, 1)[0];
   next.unshift(picked);
 
-  return applyProductChange(
+  return applyChange(
+    "products",
     productId,
     { images: next },
     `جعل الصورة رقم ${index + 1} رئيسية`,
     ctx,
+    sameImages(images),
   );
 };
 
@@ -325,110 +704,1383 @@ export const removeProductImages = async (
 
   const drop = new Set<number>();
   for (const v of raw.slice(0, 20)) {
-    const i = Math.floor(Number(v));
-    if (isFinite(i) && i >= 0 && i < images.length) drop.add(i);
+    const i = numeric(v);
+    if (Number.isInteger(i) && i >= 0 && i < images.length) drop.add(i);
   }
 
-  if (drop.size === 0) {
-    throw new functions.https.HttpsError(
-      "invalid-argument",
-      "لم تُحدَّد صور صالحة للحذف",
-    );
-  }
+  if (drop.size === 0) throw bad("لم تُحدَّد صور صالحة للحذف");
 
   const next = images.filter((_, i) => !drop.has(i));
-
   // منتج بلا صور يظهر بالصورة البديلة ويُخفي ما كان — نرفض الإفراغ
   if (next.length === 0) {
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      "لا يمكن حذف كل الصور — أضف صورة صالحة أولاً أو اخفِ المنتج",
-    );
+    throw refuse("لا يمكن حذف كل الصور — أضف صورة صالحة أولاً أو اخفِ المنتج");
   }
 
-  return applyProductChange(
+  return applyChange(
+    "products",
     productId,
     { images: next },
     `حذف ${drop.size} صورة`,
     ctx,
+    sameImages(images),
   );
 };
 
-export const undoChange = async (args: Dict): Promise<Dict> => {
-  const actionId = safeId(args.action_id, "معرّف الأثر");
-  const ref = db().doc(`assistantActions/${actionId}`);
+// ==================== السعر والمخزون ====================
 
-  return db().runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const action = snap.data() as Dict | undefined;
+export const setProductPrice = async (
+  args: Dict,
+  ctx: WriteContext,
+): Promise<Dict> => {
+  const productId = safeId(args.product_id, "معرّف المنتج");
+  const price = parseMoney(args.price, "السعر");
 
-    if (!action) {
-      throw new functions.https.HttpsError("not-found", "الأثر غير موجود");
+  if (ctx.pricedThisTurn.has(productId)) {
+    throw refuse(
+      "سعر هذا المنتج تغيّر أو اقتُرح في هذه الرسالة — تغييرٌ آخر يطلبه صاحب المتجر في رسالة جديدة",
+    );
+  }
+
+  const current = await readDoc(`products/${productId}`, "المنتج غير موجود");
+  if (hasVariantPrices(current)) throw refuse(VARIANT_REFUSAL);
+
+  const before = Number(current.price) || 0;
+  const curOld = Number(current.oldPrice) || 0;
+  const patch: Dict = { price };
+  let summary = `السعر: ${before} ← ${price} ر.س`;
+
+  if (args.old_price !== undefined) {
+    if (args.old_price === null || numeric(args.old_price) === 0) {
+      patch.oldPrice = null;
+      summary += "، وأُزيل السعر المشطوب";
+    } else {
+      const oldPrice = parseMoney(args.old_price, "السعر المشطوب");
+      if (oldPrice <= price) {
+        throw bad(`السعر المشطوب (${oldPrice}) يجب أن يكون أعلى من السعر (${price})`);
+      }
+      patch.oldPrice = oldPrice;
+      summary += `، ومشطوب ${oldPrice}`;
     }
+  } else if (curOld > 0 && curOld <= price) {
+    // مشطوبٌ لم يعد أعلى من السعر خصمٌ وهمي يعرضه المتجر — يُزال معه
+    patch.oldPrice = null;
+    summary += `، وأُزيل المشطوب (${curOld}) لأنه لم يعد أعلى`;
+  }
 
-    if (action.undone === true) {
-      return { ok: true, alreadyUndone: true, actionId };
+  // يُحسب قبل الاقتراح أيضاً: سعرٌ واحد لكل منتج في كل رسالة، مقترحاً أو مطبّقاً
+  ctx.pricedThisTurn.add(productId);
+
+  const cost = costSar(current, await usdToSar());
+  const reasons: string[] = [];
+  if (cost > 0 && price <= cost) {
+    reasons.push(`عند تكلفة المورد (${cost} ر.س) أو تحتها — بيعٌ بخسارة`);
+  }
+  if (before > 0 && (price < before * 0.2 || price > before * 5)) {
+    reasons.push(`قفزة كبيرة عن السعر الحالي ${before} ر.س`);
+  }
+
+  if (reasons.length) {
+    const details: string[] = [];
+    if (patch.oldPrice === null && curOld > 0) {
+      details.push(`يُزال السعر المشطوب (${curOld})`);
     }
+    if (typeof patch.oldPrice === "number") {
+      details.push(`السعر المشطوب: ${patch.oldPrice} ر.س`);
+    }
+    return propose(
+      ctx,
+      "price",
+      { productId, from: before, oldFrom: curOld, patch, summary },
+      {
+        title: `سعر «${nameOf(current)}»: ${before} ← ${price} ر.س`,
+        reason: reasons.join("، "),
+        details: details.length ? details : undefined,
+      },
+    );
+  }
 
-    if (action.collection !== "products") {
-      throw new functions.https.HttpsError(
-        "failed-precondition",
-        "لا يمكن التراجع عن هذا الأثر",
+  const result = await applyChange(
+    "products",
+    productId,
+    patch,
+    summary,
+    ctx,
+    (c) => {
+      if (
+        (Number(c.price) || 0) !== before ||
+        (Number(c.oldPrice) || 0) !== curOld
+      ) {
+        throw refuse("السعر تغيّر للتوّ — أعد قراءة المنتج ثم أعد المحاولة");
+      }
+      if (hasVariantPrices(c)) throw refuse(VARIANT_REFUSAL);
+    },
+  );
+  return {
+    ...result,
+    serverNote:
+      "يسري على الزيارات الجديدة. ما في سلال العملاء الآن يبقى بالسعر " +
+      "الذي أُضيف به — قل هذا لصاحب المتجر إن كان التغيير كبيراً.",
+  };
+};
+
+export const setProductStock = async (
+  args: Dict,
+  ctx: WriteContext,
+): Promise<Dict> => {
+  const productId = safeId(args.product_id, "معرّف المنتج");
+  const stock = parseStock(args.stock);
+  const current = await readDoc(`products/${productId}`, "المنتج غير موجود");
+
+  const before = Number(current.stock) || 0;
+  const result = await applyChange(
+    "products",
+    productId,
+    { stock },
+    `المخزون: ${before} ← ${stock}`,
+    ctx,
+  );
+
+  return {
+    ...result,
+    serverNote:
+      (current.isSupplierProduct
+        ? "منتج مورد: الرقم ينتقل إلى نسخة المورد تلقائياً. "
+        : "قيمة مطلقة لا مقدار تغيير، والطلبات الجديدة تُنقص منها. ") +
+      "التراجع عنه يصحّ ما دام المخزون لم يتغيّر بعده — بعد أول بيع يُحدَّد الرقم مباشرة.",
+  };
+};
+
+// ==================== إنشاء منتج: اقتراح دائماً ====================
+
+export const createProduct = async (
+  args: Dict,
+  ctx: WriteContext,
+): Promise<Dict> => {
+  const name = cut(args.name, 300);
+  if (name.length < 3 || !/[؀-ۿ]/.test(name)) {
+    throw bad("اسم المنتج بالعربية مطلوب (٣ أحرف على الأقل)");
+  }
+
+  const price = parseMoney(args.price, "السعر");
+  const stock = parseStock(args.stock);
+  const cat = await resolveCategory(args.category);
+
+  let subcategory = "";
+  if (args.subcategory !== undefined && args.subcategory !== null) {
+    subcategory = cut(args.subcategory, 60);
+    const known = cat.subcategories.map((s) => normalizeArabic(s));
+    if (subcategory && known.indexOf(normalizeArabic(subcategory)) < 0) {
+      throw bad("التصنيف الفرعي غير موجود في هذا التصنيف");
+    }
+  }
+
+  const images: string[] = [];
+  const rawImages = Array.isArray(args.images) ? args.images : [];
+  for (const img of rawImages.slice(0, 10)) {
+    const url = parseHttpsUrl(img, "رابط الصورة");
+    const host = url.hostname.toLowerCase();
+    if (!IMAGE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+      throw bad(
+        "الصور من تخزين المتجر أو CJ أو AliExpress أو أمازون فقط — غيرها يُرفع من صفحة المنتجات",
       );
     }
+    images.push(url.href);
+  }
 
-    const before = (action.before || {}) as Dict;
-    const fields = Object.keys(before);
-    assertWritable(fields);
+  // بلا طوابع زمنية: الاقتراح يُخزَّن، والطوابع تُضاف عند الاعتماد
+  const doc: Dict = {
+    name,
+    nameEn: cut(args.name_en, 300) || "",
+    description: cut(args.description, 4000) || "",
+    price,
+    category: cat.id,
+    subcategory,
+    images,
+    stock,
+    featured:
+      args.featured === undefined || args.featured === null
+        ? false
+        : parseBool(args.featured, "featured"),
+    hasVariants: false,
+    variants: [],
+    shipsToSA: true,
+    createdBy: "assistant",
+  };
 
-    const restore: Dict = {};
-    for (const f of fields) {
-      restore[f] =
-        before[f] === null ? admin.firestore.FieldValue.delete() : before[f];
+  if (args.old_price !== undefined && args.old_price !== null) {
+    const oldPrice = parseMoney(args.old_price, "السعر المشطوب");
+    if (oldPrice <= price) throw bad("السعر المشطوب يجب أن يكون أعلى من السعر");
+    doc.oldPrice = oldPrice;
+  }
+
+  const notes: string[] = [];
+  if (cat.digital) notes.push("تصنيف رقمي: يُشحن مجاناً");
+  if (!images.length) notes.push("بلا صور: يظهر بالصورة البديلة");
+  if (stock === 0) notes.push("مخزونه صفر: يظهر ولا يُشترى");
+
+  // كل ما يكتبه الاعتماد يظهر في البطاقة: ما لا يراه المالك لا يُعتمد
+  const details: string[] = ["يظهر في المتجر فور الاعتماد"];
+  if (name.length > 60) details.push(`الاسم كاملاً: ${name}`);
+  if (doc.nameEn) details.push(`الاسم الإنجليزي: ${doc.nameEn}`);
+  if (subcategory) details.push(`التصنيف الفرعي: ${subcategory}`);
+  if (doc.featured === true) details.push("مميّز: يظهر في المنتجات المميّزة");
+  if (doc.oldPrice) details.push(`السعر المشطوب: ${doc.oldPrice} ر.س`);
+
+  return propose(
+    ctx,
+    "create_product",
+    { doc },
+    {
+      title: `منتج جديد: «${cut(name, 60)}» بسعر ${price} ر.س في «${cat.name}» — الكمية ${stock}`,
+      reason: notes.join("، ") || undefined,
+      details,
+      description: String(doc.description || "") || undefined,
+      images,
+    },
+  );
+};
+
+// ==================== الطلبات ====================
+
+const orderEffects = (before: string, status: string, order: Dict): string => {
+  const parts = [
+    EMAILED_STATUSES.indexOf(status) >= 0
+      ? "يصل العميلَ إيميلٌ بالحالة الجديدة فوراً، ولا يسترده التراجع."
+      : "لا يُرسَل للعميل إيميل لهذه الحالة.",
+  ];
+  if (status === "cancelled") {
+    parts.push(
+      "الإلغاء نهائي لا يُتراجع عنه. ولا يُلغي طلبات الموردين ولا طلب CJ ولا " +
+        "يُرجع المخزون — يُعالَج ذلك من صفحة طلبات الموردين ومن CJ.",
+    );
+    if (order.supplierRouted) parts.push("هذا الطلب وُجِّه لموردين.");
+    if (order.isCJOrder || order.cjOrderId) parts.push("وله طلبٌ عند CJ.");
+  }
+  if (status === "delivered") {
+    const method = String(order.paymentMethod || "");
+    if (method === "cash" || method === "bank") {
+      parts.push("طلب نقدي/تحويل: يُحسب إيراداً محصّلاً من لحظة التسليم.");
+    } else if (order.paymentStatus !== "paid") {
+      parts.push("الدفع لم تؤكّده البوابة بعد.");
     }
+  }
+  if (ORDER_STATUSES.indexOf(status) < ORDER_STATUSES.indexOf(before)) {
+    parts.push("رجوعٌ في الحالة: العميل يرى الطلب يعود خطوة.");
+  }
+  return parts.join(" ");
+};
 
-    tx.update(db().doc(`products/${String(action.docId)}`), {
-      ...restore,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
+/** دفعة تمارا/تابي ما زالت مفتوحة: المسح الدوري قد يسحبها بعد الإلغاء */
+const OPEN_PAYMENT_REFUSAL =
+  "دفعة هذا الطلب ما زالت مفتوحة عند البوابة، والمسح الدوري قد يسحبها بعد " +
+  "الإلغاء فيصير الطلب ملغى ومدفوعاً. أغلقها من لوحة البوابة أولاً";
 
-    tx.update(ref, {
-      undone: true,
-      undoneAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
+const CANCELLED_REFUSAL =
+  "الطلب ملغى: مخزونه أُعيد وطلبات موردين أُلغيت، وإعادة فتحه تصنع طلباً " +
+  "لا يشحنه أحد — يُعالَج من صفحة الطلبات";
 
+/**
+ * رقم تتبّع جديد يُسقط رابطاً قديماً: الرابط يتتبّع الشحنة القديمة، والمساعد
+ * لا يكتب روابط. "" لا FieldValue.delete(): «بعد» يُخزَّن في الأثر.
+ */
+const trackingPatch = (order: Dict, trackingNumber: string): Dict => {
+  const patch: Dict = { trackingNumber };
+  if (order.trackingUrl && order.trackingNumber !== trackingNumber) {
+    patch.trackingUrl = "";
+  }
+  return patch;
+};
+
+/**
+ * ما بُني عليه قرار الرابط. م5زن يكتب الرقم والرابط أيضاً: إن تغيّرا قبل
+ * الكتابة فقد يُمحى رابطٌ صحيح، أو يبقى رابطُ شحنةٍ أخرى بجانب رقمنا.
+ */
+const trackingSeen = (order: Dict): Dict => ({
+  trackingNumber: order.trackingNumber === undefined ? null : order.trackingNumber,
+  trackingUrl: order.trackingUrl === undefined ? null : order.trackingUrl,
+});
+
+const sameTracking = (order: Dict, seen: Dict): boolean =>
+  sameValue(order.trackingNumber, seen.trackingNumber) &&
+  sameValue(order.trackingUrl, seen.trackingUrl);
+
+const TRACKING_MOVED =
+  "بيانات تتبّع الطلب تغيّرت للتوّ — أعد قراءته ثم أعد المحاولة";
+
+export const setOrderTracking = async (
+  args: Dict,
+  ctx: WriteContext,
+): Promise<Dict> => {
+  const orderId = safeId(args.order_id, "رقم الطلب");
+  const trackingNumber = parseTracking(args.tracking_number);
+  const current = await readDoc(`orders/${orderId}`, "الطلب غير موجود");
+
+  if (current.trackingNumber === trackingNumber) {
     return {
       ok: true,
-      actionId,
-      productId: String(action.docId),
-      restored: fields,
-      summary: `تم التراجع عن: ${cut(action.summary, 80)}`,
+      orderId,
+      unchanged: true,
+      summary: `رقم التتبّع ${trackingNumber} مسجّل أصلاً`,
     };
+  }
+
+  const patch = trackingPatch(current, trackingNumber);
+  const seen = trackingSeen(current);
+  const result = await applyChange(
+    "orders",
+    orderId,
+    patch,
+    `الطلب ${orderId}: رقم تتبّع ${trackingNumber}` +
+      (patch.trackingUrl === "" ? "، وأُزيل رابط التتبّع القديم" : ""),
+    ctx,
+    (c) => {
+      if (!sameTracking(c, seen)) throw refuse(TRACKING_MOVED);
+    },
+  );
+  return {
+    ...result,
+    serverNote:
+      "تغيير رقم التتبّع وحده لا يُرسل للعميل شيئاً — يراه في صفحة طلبه، " +
+      "ويخرج في إيميل الحالة التالية.",
+  };
+};
+
+export const setOrderStatus = async (
+  args: Dict,
+  ctx: WriteContext,
+): Promise<Dict> => {
+  const orderId = safeId(args.order_id, "رقم الطلب");
+  const status = String(args.status || "").trim();
+  if (ORDER_STATUSES.indexOf(status) < 0) {
+    throw bad(`الحالة إحدى: ${ORDER_STATUSES.join(" / ")}`);
+  }
+
+  const current = await readDoc(`orders/${orderId}`, "الطلب غير موجود");
+  const before = String(current.status || "pending");
+  const withTracking =
+    args.tracking_number !== undefined &&
+    args.tracking_number !== null &&
+    args.tracking_number !== "";
+
+  if (before === status) {
+    // الحالة كما هي ومعها رقم تتبّع: يُكتب الرقم بدل أن يُسقط بصمت
+    if (withTracking) {
+      return setOrderTracking(
+        { order_id: orderId, tracking_number: args.tracking_number },
+        ctx,
+      );
+    }
+    return {
+      ok: true,
+      orderId,
+      unchanged: true,
+      summary: `الحالة «${STATUS_LABELS[status]}» أصلاً`,
+    };
+  }
+  if (before === "cancelled") throw refuse(CANCELLED_REFUSAL);
+
+  if (status === "cancelled") {
+    const pending = await db().doc(`pending_payments/${orderId}`).get();
+    if (pending.exists) throw refuse(OPEN_PAYMENT_REFUSAL);
+  }
+
+  // رقم التتبّع في الكتابة نفسها: الإيميل يُبنى من المستند لحظة تغيّر
+  // الحالة، فرقمٌ يُضاف بعدها لا يصل العميل في إيميل.
+  const patch: Dict = { status };
+  const details: string[] = [];
+  if (withTracking) {
+    Object.assign(patch, trackingPatch(current, parseTracking(args.tracking_number)));
+    details.push(`رقم التتبّع: ${patch.trackingNumber}`);
+    if (patch.trackingUrl === "") details.push("ويُزال رابط التتبّع القديم");
+  }
+
+  // العنوان للحالة، والملخّص — وهو ما يُحفظ في الأثر ويصير عنوان بطاقة
+  // التراجع — يذكر التتبّع أيضاً
+  const title = `الطلب ${orderId}: ${STATUS_LABELS[before] || before} ← ${STATUS_LABELS[status]}`;
+  const summary =
+    title +
+    (patch.trackingNumber ? `، رقم تتبّع ${patch.trackingNumber}` : "") +
+    (patch.trackingUrl === "" ? "، وأُزيل رابط التتبّع القديم" : "");
+  const effects = orderEffects(before, status, current);
+  const seen = trackingSeen(current);
+
+  if (NEXT_STATUS[before] === status) {
+    const result = await applyChange("orders", orderId, patch, summary, ctx, (c) => {
+      const now = String(c.status || "pending");
+      if (now !== before) {
+        throw refuse(
+          `حالة الطلب تغيّرت للتوّ (الآن «${STATUS_LABELS[now] || now}») — أعد قراءته ثم أعد المحاولة`,
+        );
+      }
+      if (withTracking && !sameTracking(c, seen)) throw refuse(TRACKING_MOVED);
+    });
+    const noTracking =
+      status === "shipped" && !patch.trackingNumber && !current.trackingNumber
+        ? " وصل الإيميل بلا رقم تتبّع."
+        : "";
+    return { ...result, serverNote: effects + noTracking };
+  }
+
+  return propose(
+    ctx,
+    "order_status",
+    {
+      orderId,
+      from: before,
+      patch,
+      summary,
+      ...(withTracking ? { trackingFrom: seen } : {}),
+    },
+    {
+      title,
+      reason: effects,
+      details: details.length ? details : undefined,
+    },
+  );
+};
+
+// ==================== التعديل الجماعي: اقتراح دائماً ====================
+
+const BULK_FIELDS = ["price", "stock", "category", "featured", "shipsToSA"];
+
+const BULK_LABELS: Record<string, string> = {
+  price: "السعر",
+  stock: "المخزون",
+  category: "التصنيف",
+  featured: "مميّز",
+  shipsToSA: "الظهور",
+};
+
+export const proposeBulkUpdate = async (
+  args: Dict,
+  ctx: WriteContext,
+): Promise<Dict> => {
+  const field = String(args.field || "").trim();
+  if (BULK_FIELDS.indexOf(field) < 0) {
+    throw bad(`الحقل إحدى: ${BULK_FIELDS.join(" / ")}`);
+  }
+
+  const mode = args.mode === undefined || args.mode === null ? "set" : String(args.mode);
+  if (mode !== "set" && mode !== "percent") throw bad("mode إمّا set أو percent");
+  if (mode === "percent" && field !== "price") {
+    throw bad("النسبة المئوية للسعر وحده — المخزون قيمة مطلقة");
+  }
+
+  // القيمة الجديدة تُحلَّل مرّة واحدة قبل الحلقة، بصرامة
+  let percent = 0;
+  let setPrice = 0;
+  let setStock = 0;
+  let setBool = false;
+  let target: ResolvedCategory | null = null;
+  if (field === "price") {
+    if (mode === "percent") {
+      percent = numeric(args.value);
+      if (!isFinite(percent) || percent <= -100 || percent > 1000 || percent === 0) {
+        throw bad("النسبة رقم بين -99 و1000 لا يساوي صفراً (-10 = خصم ١٠٪)");
+      }
+    } else {
+      setPrice = parseMoney(args.value, "السعر");
+    }
+  } else if (field === "stock") {
+    setStock = parseStock(args.value);
+  } else if (field === "category") {
+    target = await resolveCategory(args.value);
+  } else {
+    setBool = parseBool(args.value, BULK_LABELS[field]);
+  }
+
+  // المرشّحون: قائمة صريحة، أو تصنيف كامل بكل صيغه المخزّنة
+  let docs: admin.firestore.DocumentSnapshot[] = [];
+  const ids = Array.isArray(args.product_ids)
+    ? (args.product_ids as unknown[]).map((x) => safeId(x, "معرّف المنتج"))
+    : [];
+  const unique = ids.filter((id, i) => ids.indexOf(id) === i);
+  if (unique.length) {
+    if (unique.length > MAX_BULK) throw bad(`الحدّ ${MAX_BULK} منتجاً في الدفعة الواحدة`);
+    docs = await db().getAll(...unique.map((id) => db().doc(`products/${id}`)));
+  } else if (args.category !== undefined && args.category !== null) {
+    const source = await resolveCategory(args.category);
+    const snap = await db()
+      .collection("products")
+      .where("category", "in", source.forms)
+      .limit(MAX_BULK + 1)
+      .get();
+    if (snap.size > MAX_BULK) {
+      throw refuse(`التصنيف فيه أكثر من ${MAX_BULK} منتجاً — قسّمه بقوائم معرّفات`);
+    }
+    docs = snap.docs;
+  } else {
+    throw bad("حدّد المنتجات بـ product_ids أو بـ category");
+  }
+
+  const rate = field === "price" ? await usdToSar() : 0;
+  const rows: Dict[] = [];
+  const skipped: Dict[] = [];
+  let flaggedCount = 0;
+
+  for (const doc of docs) {
+    const current = doc.data() as Dict | undefined;
+    if (!current) {
+      skipped.push({ productId: doc.id, reason: "غير موجود" });
+      continue;
+    }
+
+    const from = current[field] === undefined ? null : current[field];
+    const row: Dict = { productId: doc.id, name: cut(nameOf(current), 70), from };
+
+    if (field === "price") {
+      if (hasVariantPrices(current)) {
+        skipped.push({ productId: doc.id, name: row.name, reason: "متغيّرات بأسعارها" });
+        continue;
+      }
+      const base = Number(current.price) || 0;
+      const next =
+        mode === "percent"
+          ? Math.round(base * (1 + percent / 100) * 100) / 100
+          : setPrice;
+      if (!(next > 0) || next > MAX_PRICE) {
+        skipped.push({ productId: doc.id, name: row.name, reason: `سعر غير صالح (${next})` });
+        continue;
+      }
+      row.to = next;
+      const cost = costSar(current, rate);
+      if (cost > 0 && next <= cost) {
+        row.flag = "below_cost";
+        row.cost = cost;
+      } else if (base > 0 && (next < base * 0.2 || next > base * 5)) {
+        row.flag = "big_jump";
+      }
+      if (row.flag) flaggedCount++;
+      // مشطوبٌ لم يعد أعلى من السعر الجديد خصمٌ وهمي — يُزال مع التعديل
+      const curOld = Number(current.oldPrice) || 0;
+      if (curOld > 0 && curOld <= next) {
+        row.clearOldPrice = true;
+        row.oldFrom = curOld;
+      }
+    } else if (field === "stock") {
+      row.to = setStock;
+    } else if (field === "category") {
+      row.to = (target as ResolvedCategory).id;
+    } else {
+      row.to = setBool;
+    }
+
+    if (sameValue(row.from, row.to)) continue;
+    rows.push(row);
+  }
+
+  if (!rows.length) {
+    return { ok: true, empty: true, skipped, summary: "لا شيء يتغيّر" };
+  }
+
+  const reasons: string[] = [];
+  if (flaggedCount) {
+    reasons.push(
+      `${flaggedCount} منها عند التكلفة أو تحتها أو بقفزة كبيرة — مُعلَّمة في القائمة`,
+    );
+  }
+  if (target && target.digital) {
+    reasons.push(`«${target.name}» تصنيف رقمي: يُشحن مجاناً`);
+  }
+  if (skipped.length) reasons.push(`${skipped.length} مستثنى`);
+
+  const clearing = rows.filter((r) => r.clearOldPrice === true).length;
+
+  const label =
+    field === "price" && mode === "percent"
+      ? ` ${percent > 0 ? "+" : ""}${percent}٪`
+      : field === "category" && target
+        ? ` إلى «${target.name}»`
+        : "";
+
+  return propose(
+    ctx,
+    "bulk",
+    { field, rows },
+    {
+      title: `تعديل جماعي — ${BULK_LABELS[field]}${label}: ${rows.length} منتجاً`,
+      reason: reasons.join("، ") || undefined,
+      rows,
+      count: rows.length,
+      flaggedCount,
+      skipped: skipped.slice(0, 30),
+      details: clearing
+        ? [`يُزال السعر المشطوب من ${clearing} منتجاً لأنه لم يعد أعلى من السعر الجديد`]
+        : undefined,
+    },
+  );
+};
+
+// ==================== التراجع ====================
+
+type Commit = () => Dict;
+
+const markUndone = (
+  tx: admin.firestore.Transaction,
+  ref: admin.firestore.DocumentReference,
+): void => {
+  tx.update(ref, {
+    undone: true,
+    undoneAt: admin.firestore.FieldValue.serverTimestamp(),
   });
 };
 
-export const listRecentActions = async (args: Dict): Promise<Dict> => {
+const showField = (v: unknown): string => {
+  if (typeof v === "number") return String(v);
+  if (typeof v === "string") return cut(v, 40) || "فارغ";
+  if (typeof v === "boolean") return v ? "نعم" : "لا";
+  if (Array.isArray(v)) return `${v.length} عنصر`;
+  return "—";
+};
+
+/** قيمة الحقل كما يقرؤها المالك: الحالة باسمها لا برمزها */
+const shown = (field: string, v: unknown): string =>
+  field === "status" && typeof v === "string"
+    ? STATUS_LABELS[v] || v
+    : showField(v);
+
+/** الحقول التي تغيّرت بعد التعديل، بأرقامها — لا يُمحى ما جاء بعده بصمت */
+const changedSince = (fields: string[], cur: Dict, after: Dict): string[] =>
+  fields
+    .filter((f) => !sameValue(cur[f], after[f]))
+    .map(
+      (f) =>
+        `«${FIELD_LABELS[f] || f}» تغيّر بعد التعديل (كان ${shown(f, after[f])} والآن ${shown(f, cur[f])})`,
+    );
+
+/** القيم السابقة؛ حقلٌ لم يكن موجوداً يُحذف */
+const restoreOf = (fields: string[], before: Dict): Dict => {
+  const restore: Dict = {};
+  for (const f of fields) {
+    restore[f] =
+      before[f] === null ? admin.firestore.FieldValue.delete() : before[f];
+  }
+  return restore;
+};
+
+/** ما سيكتبه التراجع، سطراً لكل حقل: الحاضر ← السابق */
+const restoreLines = (before: Dict, cur: Dict): string[] =>
+  Object.keys(before).map(
+    (f) => `${FIELD_LABELS[f] || f}: ${shown(f, cur[f])} ← ${shown(f, before[f])}`,
+  );
+
+/**
+ * سبب رفض التراجع عن تعديل مستندٍ واحد، أو null. يستعمله التنفيذ وأداة
+ * النموذج معاً: بطاقة «اعتمد» لتراجعٍ سيُرفض حتماً لا تُعرض أصلاً، والنموذج
+ * يأخذ الرفض بأرقامه فوراً ويشرحه.
+ */
+const updateUndoRefusal = (action: Dict, cur: Dict | undefined): string | null => {
+  if (!cur) return "المستند لم يعد موجوداً";
+  const before = (action.before || {}) as Dict;
+  const after = (action.after || {}) as Dict;
+  if (
+    action.collection === "orders" &&
+    (before.status === "cancelled" || after.status === "cancelled")
+  ) {
+    return "الإلغاء نهائي، لا تراجع عنه ولا إليه: م5زن والموردون أُبلغوا — يُعالَج من صفحة الطلبات";
+  }
+  const changed = changedSince(Object.keys(before), cur, after);
+  return changed.length
+    ? `${changed.join("؛ ")} — عدّله مباشرة بدل التراجع`
+    : null;
+};
+
+type TargetState = "restorable" | "changed" | "missing";
+
+/** هدفٌ من دفعة: يُرجَع، أو تغيّر بعدها فيُترك، أو حُذف فلا شيء يُرجَع إليه */
+const targetState = (target: Dict, cur: Dict | undefined): TargetState => {
+  if (!cur) return "missing";
+  const before = (target.before || {}) as Dict;
+  const after = (target.after || {}) as Dict;
+  const fields = Object.keys(before);
+  if (fields.some((f) => WRITABLE_PRODUCT_FIELDS.indexOf(f) < 0)) return "changed";
+  return changedSince(fields, cur, after).length ? "changed" : "restorable";
+};
+
+/**
+ * يقرأ كل ما يلزم (القراءات قبل الكتابات في المعاملة)، ويُرجع دالةً تكتب.
+ *
+ * والقاعدة واحدة في كل الحقول — المخزون منها: الحاضر يجب أن يساوي «بعد»،
+ * وإلا رُفض التراجع بالأرقام. البديل كان أن يُمحى تعديلٌ جاء بعده.
+ *
+ * only (للدفعات): المنتجات التي عرضتها بطاقة التراجع. ما عداها لا يُرجَع
+ * وإن صار قابلاً للإرجاع بعد المعاينة — المالك اعتمد صفوفاً رآها، لا غيرها.
+ * والمحذوف يُغلق هدفه في كل حال: إغلاقه لا يكتب على أي منتج.
+ */
+const prepareUndo = async (
+  tx: admin.firestore.Transaction,
+  actionId: string,
+  uid: string,
+  only?: string[],
+): Promise<Commit> => {
+  const aRef = db().doc(`assistantActions/${actionId}`);
+  const action = (await tx.get(aRef)).data() as Dict | undefined;
+  if (!action) throw notFound("الأثر غير موجود");
+  if (action.uid !== uid) {
+    throw new functions.https.HttpsError("permission-denied", "هذا التعديل ليس من محادثاتك");
+  }
+  if (action.undone === true) {
+    return () => ({ ok: true, alreadyUndone: true, undoneActionId: actionId });
+  }
+
+  const kind = String(action.kind || "update");
+  const collection = String(action.collection || "");
+  const summary = `تم التراجع عن: ${cut(action.summary, 160)}`;
+
+  if (kind === "update" && (collection === "products" || collection === "orders")) {
+    const isOrder = collection === "orders";
+    const ref = db().doc(`${collection}/${String(action.docId)}`);
+    const cur = (await tx.get(ref)).data() as Dict | undefined;
+
+    const before = (action.before || {}) as Dict;
+    const fields = Object.keys(before);
+    assertWritable(fields, isOrder ? WRITABLE_ORDER_FIELDS : WRITABLE_PRODUCT_FIELDS);
+
+    const refusal = updateUndoRefusal(action, cur);
+    if (refusal) throw refuse(refusal);
+
+    const restore = restoreOf(fields, before);
+    return () => {
+      tx.update(ref, { ...restore, ...stamp() });
+      markUndone(tx, aRef);
+      const out: Dict = { ok: true, undoneActionId: actionId, restored: 1, summary };
+      if (isOrder && before.status !== undefined && before.status !== null) {
+        const back = String(before.status);
+        out.serverNote =
+          EMAILED_STATUSES.indexOf(back) >= 0
+            ? `أُعيدت الحالة «${STATUS_LABELS[back] || back}»، والتراجع نفسه أرسل للعميل إيميلاً بها.`
+            : `أُعيدت الحالة «${STATUS_LABELS[back] || back}» — لا إيميل لهذه الحالة.`;
+      }
+      return out;
+    };
+  }
+
+  if (kind === "bulk" && collection === "products") {
+    const targets = (Array.isArray(action.targets) ? action.targets : []) as Dict[];
+    const open = targets
+      .map((t, i) => (t && t.undone === true ? -1 : i))
+      .filter((i) => i >= 0);
+    const snaps = open.length
+      ? await tx.getAll(
+          ...open.map((i) => db().doc(`products/${String(targets[i].docId)}`)),
+        )
+      : [];
+
+    return () => {
+      const next = targets.map((t) => ({ ...t }));
+      let restored = 0;
+      let missing = 0;
+      const skipped: string[] = [];
+
+      snaps.forEach((snap, k) => {
+        const i = open[k];
+        const cur = snap.data() as Dict | undefined;
+        const state = targetState(targets[i], cur);
+        if (state === "missing") {
+          // منتجٌ حُذف لا شيء يُرجَع إليه: يُغلق هدفه، وإلا بقي الأثر مفتوحاً للأبد
+          next[i].undone = true;
+          next[i].missing = true;
+          missing++;
+          return;
+        }
+        if (state === "changed" || (only && only.indexOf(snap.id) < 0)) {
+          skipped.push(snap.id);
+          return;
+        }
+        const before = (targets[i].before || {}) as Dict;
+        tx.update(snap.ref, { ...restoreOf(Object.keys(before), before), ...stamp() });
+        next[i].undone = true;
+        restored++;
+      });
+
+      // لا شيء أُرجع ولا شيء أُغلق: يبقى الأثر قابلاً للتراجع. وسمُه «تمّ» كان
+      // يُخفي أن المنتجات ما زالت على التعديل، ويمنع إعادة المحاولة للأبد.
+      if (restored === 0 && missing === 0) {
+        throw refuse(
+          only
+            ? `لم يُرجَع شيء: ما عرضته البطاقة تغيّر منذ المعاينة — اطلب التراجع من جديد`
+            : `لم يُرجَع شيء: ${skipped.length} منتجاً تغيّر بعد التعديل — عدّلها مباشرة`,
+        );
+      }
+
+      const gone = missing ? `، و${missing} محذوف أصلاً` : "";
+      const remaining = next.filter((t) => t.undone !== true).length;
+      if (remaining === 0) {
+        tx.update(aRef, {
+          targets: next,
+          undone: true,
+          undoneAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        return {
+          ok: true,
+          undoneActionId: actionId,
+          restored,
+          summary: `${summary} — أُرجع ${restored}${gone}`,
+        };
+      }
+
+      // ما أُرجع يُعلَّم في targets، فإعادة المحاولة تمرّ على الباقي وحده
+      tx.update(aRef, { targets: next });
+      return {
+        ok: true,
+        partial: true,
+        retryActionId: actionId,
+        restored,
+        remaining,
+        skipped,
+        summary: `${summary} — أُرجع ${restored}${gone}، وبقي ${remaining} لم يُرجَع`,
+      };
+    };
+  }
+
+  // التراجع عن الإنشاء إخفاءٌ لا حذف: المنتج ربما بيع منذئذ وطلباته تشير
+  // إليه. الحذف يبقى قرار المالك من صفحة المنتجات.
+  if (kind === "create" && collection === "products") {
+    const ref = db().doc(`products/${String(action.docId)}`);
+    const exists = (await tx.get(ref)).exists;
+    return () => {
+      if (exists) {
+        tx.update(ref, {
+          shipsToSA: false,
+          shipsToSAReason: "تراجع عن إنشاء المساعد",
+          ...stamp(),
+        });
+      }
+      markUndone(tx, aRef);
+      return {
+        ok: true,
+        undoneActionId: actionId,
+        restored: exists ? 1 : 0,
+        summary: exists
+          ? "أُخفي المنتج من المتجر — يُحذف من صفحة المنتجات إن أردت"
+          : "المنتج محذوف أصلاً",
+      };
+    };
+  }
+
+  throw refuse("لا يمكن التراجع عن هذا الأثر");
+};
+
+/** التراجع المباشر: زرّ «تراجع» في اللوحة (assistantUndo) — المالك نفسه */
+export const runUndo = async (
+  actionId: unknown,
+  uid: string,
+  only?: string[],
+): Promise<Dict> => {
+  const id = safeId(actionId, "معرّف الأثر");
+  return db().runTransaction(async (tx) => (await prepareUndo(tx, id, uid, only))());
+};
+
+/**
+ * أداة النموذج. التراجع تعديلٌ كغيره، فما كان سيصير اقتراحاً لو طُلب
+ * مباشرةً يصير اقتراحاً هنا أيضاً — وإلا صار undo_change باباً خلفياً:
+ * يُرجع طلباً مُسلَّماً إلى «تم الشحن»، أو سعراً صحّحه المالك باعتماده إلى
+ * خطئه، أو منتجاً إلى تصنيفٍ رقمي، بلا نقرة.
+ *
+ * وما سيرفضه التنفيذ حتماً يُرفض هنا فوراً بأرقامه: بطاقة «اعتمد» لا تُطبَّق
+ * أبداً تُضيّع على المالك نقرةً وتُوهمه أن التراجع ممكن. والبطاقة تقول
+ * الاتجاه الحقيقي والإيميل، وكل حقلٍ سيُكتب.
+ */
+export const undoChange = async (
+  args: Dict,
+  ctx: WriteContext,
+): Promise<Dict> => {
+  const actionId = safeId(args.action_id, "معرّف الأثر");
+  const action = (await db().doc(`assistantActions/${actionId}`).get()).data() as
+    | Dict
+    | undefined;
+  if (!action) throw notFound("الأثر غير موجود");
+  if (action.uid !== ctx.uid) {
+    throw new functions.https.HttpsError("permission-denied", "هذا التعديل ليس من محادثاتك");
+  }
+  if (action.undone === true) {
+    return { ok: true, alreadyUndone: true, undoneActionId: actionId };
+  }
+
+  const kind = String(action.kind || "update");
+  const title = `تراجع عن: ${cut(action.summary, 160)}`;
+
+  if (kind === "bulk") {
+    const open = ((Array.isArray(action.targets) ? action.targets : []) as Dict[]).filter(
+      (t) => t && t.undone !== true,
+    );
+    const snaps = open.length
+      ? await db().getAll(...open.map((t) => db().doc(`products/${String(t.docId)}`)))
+      : [];
+
+    const rows: Dict[] = [];
+    let changed = 0;
+    let missing = 0;
+    let oldBack = 0;
+    snaps.forEach((snap, k) => {
+      const cur = snap.data() as Dict | undefined;
+      const state = targetState(open[k], cur);
+      if (state === "missing") {
+        missing++;
+        return;
+      }
+      if (state === "changed" || !cur) {
+        changed++;
+        return;
+      }
+      const before = (open[k].before || {}) as Dict;
+      const field = Object.keys(before).find((f) => f !== "oldPrice") || "oldPrice";
+      if (field !== "oldPrice" && before.oldPrice !== undefined && before.oldPrice !== null) {
+        oldBack++;
+      }
+      rows.push({
+        productId: snap.id,
+        name: cut(nameOf(cur), 70),
+        from: cur[field] === undefined ? null : cur[field],
+        to: before[field] === undefined ? null : before[field],
+      });
+    });
+
+    if (!rows.length) {
+      if (!missing) {
+        throw refuse(
+          `لا شيء يُرجَع: ${changed} منتجاً تغيّر بعد التعديل — عدّلها مباشرة`,
+        );
+      }
+      // لم يبقَ إلا منتجاتٌ محذوفة: تُغلق أهدافها ولا يُرجَع شيء — only فارغة،
+      // فمنتجٌ عاد قابلاً للإرجاع بين القراءة والمعاملة لا يُكتب بلا بطاقة
+      return runUndo(actionId, ctx.uid, []);
+    }
+
+    const details: string[] = [];
+    if (oldBack) details.push(`ويعود السعر المشطوب إلى ${oldBack} منتجاً`);
+    if (changed) details.push(`${changed} منتجاً تغيّر بعد التعديل فيبقى كما هو`);
+    if (missing) details.push(`${missing} محذوف أصلاً`);
+
+    return propose(
+      ctx,
+      "undo",
+      { actionId, docIds: rows.map((r) => String(r.productId)) },
+      {
+        title,
+        reason: `يُرجع ${rows.length} منتجاً إلى ما كانت عليه`,
+        rows,
+        count: rows.length,
+        details: details.length ? details : undefined,
+      },
+    );
+  }
+
+  if (kind === "create") {
+    const cur = (await db().doc(`products/${String(action.docId)}`).get()).data() as
+      | Dict
+      | undefined;
+    // محذوفٌ أصلاً: لا شيء يُخفى، والتنفيذ يُغلق الأثر وحده
+    if (!cur) return runUndo(actionId, ctx.uid);
+    return propose(
+      ctx,
+      "undo",
+      { actionId },
+      {
+        title,
+        reason: "يُخفي المنتج الذي أُنشئ",
+        details: [
+          `«${nameOf(cur)}» يُخفى من المتجر ولا يُحذف — يُحذف من صفحة المنتجات إن أردت`,
+        ],
+      },
+    );
+  }
+
+  // تعديل مستندٍ واحد
+  const collection = String(action.collection || "");
+  const isOrder = collection === "orders";
+  const docId = String(action.docId);
+  const before = (action.before || {}) as Dict;
+  const after = (action.after || {}) as Dict;
+  const cur = (await db().doc(`${collection}/${docId}`).get()).data() as
+    | Dict
+    | undefined;
+  const refusal = updateUndoRefusal(action, cur);
+  if (refusal || !cur) throw refuse(refusal || "المستند لم يعد موجوداً");
+
+  // سعرٌ واحد لكل منتج في كل رسالة — والتراجع عن سعرٍ سعرٌ جديد. يُحسب
+  // حين يُقترح أو يُطبَّق فقط: تراجعٌ رُفض لم يغيّر شيئاً.
+  const touchesPrice = !isOrder && before.price !== undefined;
+  if (touchesPrice && ctx.pricedThisTurn.has(docId)) {
+    throw refuse(
+      "سعر هذا المنتج تغيّر أو اقتُرح في هذه الرسالة — التراجع يطلبه صاحب المتجر في رسالة جديدة",
+    );
+  }
+
+  const reasons: string[] = [];
+  if (String(action.opId || "").indexOf("proposal:") === 0) {
+    reasons.push("التعديل اعتمده صاحب المتجر بنفسه.");
+  }
+  const statusBack = isOrder && before.status !== undefined;
+  const backTo = String(before.status || "pending");
+  if (statusBack) {
+    // من الحالة الحاضرة (= «بعد») إلى السابقة: الاتجاه الحقيقي والإيميل
+    reasons.push(orderEffects(String(after.status || "pending"), backTo, cur));
+  }
+  if (touchesPrice) {
+    const restored = Number(before.price) || 0;
+    const now = Number(cur.price) || 0;
+    const cost = costSar(cur, await usdToSar());
+    if (!(restored > 0)) {
+      reasons.push("يُرجع المنتج بلا سعر.");
+    } else if (cost > 0 && restored <= cost) {
+      reasons.push(`يُرجع السعر ${restored} عند التكلفة (${cost}) أو تحتها.`);
+    }
+    if (now > 0 && restored > 0 && (restored < now * 0.2 || restored > now * 5)) {
+      reasons.push(`قفزة كبيرة: ${now} ← ${restored}.`);
+    }
+  }
+  if (
+    !isOrder &&
+    before.category !== undefined &&
+    before.category !== null &&
+    (await isDigitalCategory(before.category))
+  ) {
+    reasons.push("يُعيد المنتج إلى تصنيفٍ رقمي يُسقط الشحن.");
+  }
+
+  if (reasons.length) {
+    if (touchesPrice) ctx.pricedThisTurn.add(docId);
+    return propose(
+      ctx,
+      "undo",
+      { actionId },
+      {
+        title: statusBack
+          ? `إعادة الطلب ${docId} إلى «${STATUS_LABELS[backTo] || backTo}»`
+          : title,
+        reason: reasons.join(" "),
+        details: restoreLines(before, cur),
+      },
+    );
+  }
+
+  const out = await runUndo(actionId, ctx.uid);
+  if (touchesPrice) ctx.pricedThisTurn.add(docId);
+  return out;
+};
+
+// ==================== الاعتماد: نداء المالك المباشر ====================
+
+/**
+ * المنفِّذ يقرأ داخل المعاملة ويُرجع دالة كتابة. كل منفّذ يُعيد فحص الحاضر:
+ * الاقتراح صورةٌ لحظة صدوره، والمتجر قد تغيّر في ربع الساعة تلك.
+ */
+type Prepare = (
+  tx: admin.firestore.Transaction,
+  payload: Dict,
+  ctx: ActionCtx,
+  proposalId: string,
+) => Promise<Commit>;
+
+/** تعديل مستندٍ واحد باعتماد المالك — للسعر والتصنيف والحالة */
+const singleCommit = (
+  tx: admin.firestore.Transaction,
+  ref: admin.firestore.DocumentReference,
+  cur: Dict,
+  patch: Dict,
+  ctx: ActionCtx,
+  collection: "products" | "orders",
+  summary: string,
+): Commit => () => {
+  tx.update(ref, { ...patch, ...stamp() });
+  const actionId = recordAction(tx, ctx, {
+    kind: "update",
+    collection,
+    docId: ref.id,
+    label: collection === "orders" ? `طلب ${ref.id}` : nameOf(cur),
+    summary,
+    before: pick(cur, Object.keys(patch)),
+    after: patch,
+  });
+  const out: Dict = { ok: true, actionId, docId: ref.id, summary };
+  // الإلغاء نهائي: prepareUndo يرفض التراجع عنه، فلا زرّ تراجع عليه
+  if (collection === "orders" && patch.status === "cancelled") {
+    out.reversible = false;
+  }
+  return out;
+};
+
+const PREPARE: Record<ProposalKind, Prepare> = {
+  price: async (tx, payload, ctx) => {
+    const ref = db().doc(`products/${safeId(payload.productId, "معرّف المنتج")}`);
+    const cur = (await tx.get(ref)).data() as Dict | undefined;
+    if (!cur) throw notFound("المنتج غير موجود");
+    if ((Number(cur.price) || 0) !== (Number(payload.from) || 0)) {
+      throw refuse(
+        `السعر تغيّر منذ الاقتراح (كان ${payload.from} والآن ${cur.price}) — اطلبه من جديد`,
+      );
+    }
+    if (
+      payload.oldFrom !== undefined &&
+      (Number(cur.oldPrice) || 0) !== (Number(payload.oldFrom) || 0)
+    ) {
+      throw refuse("السعر المشطوب تغيّر منذ الاقتراح — اطلبه من جديد");
+    }
+    if (hasVariantPrices(cur)) throw refuse(VARIANT_REFUSAL);
+    const patch = (payload.patch || {}) as Dict;
+    assertWritable(Object.keys(patch), WRITABLE_PRODUCT_FIELDS);
+    return singleCommit(
+      tx, ref, cur, patch, ctx, "products",
+      `${cut(payload.summary, 120)} (باعتماد المالك)`,
+    );
+  },
+
+  category: async (tx, payload, ctx) => {
+    const ref = db().doc(`products/${safeId(payload.productId, "معرّف المنتج")}`);
+    const patch = (payload.patch || {}) as Dict;
+    assertWritable(Object.keys(patch), WRITABLE_PRODUCT_FIELDS);
+    const catRef = db().doc(`categories/${safeId(patch.category, "معرّف التصنيف")}`);
+    const [snap, cat] = await tx.getAll(ref, catRef);
+    const cur = snap.data() as Dict | undefined;
+    if (!cur) throw notFound("المنتج غير موجود");
+    if (!cat.exists) throw refuse("التصنيف لم يعد موجوداً");
+    return singleCommit(
+      tx, ref, cur, patch, ctx, "products",
+      `نقل إلى «${cut((cat.data() || {}).name, 40)}» (باعتماد المالك)`,
+    );
+  },
+
+  order_status: async (tx, payload, ctx) => {
+    const orderId = safeId(payload.orderId, "رقم الطلب");
+    const ref = db().doc(`orders/${orderId}`);
+    const pendingRef = db().doc(`pending_payments/${orderId}`);
+    const [snap, pending] = await tx.getAll(ref, pendingRef);
+    const cur = snap.data() as Dict | undefined;
+    if (!cur) throw notFound("الطلب غير موجود");
+    const patch = (payload.patch || {}) as Dict;
+    assertWritable(Object.keys(patch), WRITABLE_ORDER_FIELDS);
+
+    const now = String(cur.status || "pending");
+    if (now !== payload.from) {
+      throw refuse(
+        `حالة الطلب تغيّرت منذ الاقتراح (الآن «${STATUS_LABELS[now] || now}») — اطلبه من جديد`,
+      );
+    }
+    if (now === "cancelled") throw refuse(CANCELLED_REFUSAL);
+    if (patch.status === "cancelled" && pending.exists) {
+      throw refuse(OPEN_PAYMENT_REFUSAL);
+    }
+    // قرار الرابط (يُزال أو يبقى) بُني على تتبّعٍ رآه المالك في البطاقة
+    if (payload.trackingFrom && !sameTracking(cur, payload.trackingFrom as Dict)) {
+      throw refuse("بيانات تتبّع الطلب تغيّرت منذ الاقتراح — اطلبه من جديد");
+    }
+    return singleCommit(
+      tx, ref, cur, patch, ctx, "orders",
+      `${cut(payload.summary, 120)} (باعتماد المالك)`,
+    );
+  },
+
+  create_product: async (tx, payload, ctx) => {
+    const doc = (payload.doc || {}) as Dict;
+    const cat = await tx.get(db().doc(`categories/${safeId(doc.category, "معرّف التصنيف")}`));
+    if (!cat.exists) throw refuse("التصنيف لم يعد موجوداً");
+    const ref = db().collection("products").doc();
+
+    return () => {
+      const summary = `أُنشئ منتج: «${cut(doc.name, 60)}» بسعر ${doc.price} ر.س`;
+      tx.set(ref, {
+        ...doc,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      const actionId = recordAction(tx, ctx, {
+        kind: "create",
+        collection: "products",
+        docId: ref.id,
+        label: cut(doc.name, 90),
+        summary,
+        after: { name: doc.name, price: doc.price, category: doc.category },
+      });
+      return { ok: true, actionId, productId: ref.id, summary };
+    };
+  },
+
+  bulk: async (tx, payload, ctx, proposalId) => {
+    const field = String(payload.field || "");
+    assertWritable([field], WRITABLE_PRODUCT_FIELDS);
+    const rows = (Array.isArray(payload.rows) ? payload.rows : []) as Dict[];
+    if (!rows.length || rows.length > MAX_BULK) throw refuse("الدفعة فارغة أو أكبر من الحدّ");
+
+    const refs = rows.map((r) => db().doc(`products/${safeId(r.productId, "معرّف المنتج")}`));
+    const snaps = await tx.getAll(...refs);
+
+    return () => {
+      const targets: Dict[] = [];
+      const stale: string[] = [];
+      snaps.forEach((snap, i) => {
+        const cur = snap.data() as Dict | undefined;
+        const row = rows[i];
+        // ما تغيّر منذ المعاينة يُترك: المالك اعتمد «من ← إلى» التي رآها
+        const from = cur && cur[field] !== undefined ? cur[field] : null;
+        if (!cur || !sameValue(from, row.from)) {
+          stale.push(snap.id);
+          return;
+        }
+        // المشطوب الذي سيُزال هو ما رآه المالك — لا مشطوباً وُضع بعد المعاينة
+        if (
+          row.clearOldPrice === true &&
+          (Number(cur.oldPrice) || 0) !== (Number(row.oldFrom) || 0)
+        ) {
+          stale.push(snap.id);
+          return;
+        }
+        if (field === "price" && hasVariantPrices(cur)) {
+          stale.push(snap.id);
+          return;
+        }
+        const patch: Dict = { [field]: row.to };
+        if (field === "price" && row.clearOldPrice === true) patch.oldPrice = null;
+        tx.update(snap.ref, { ...patch, ...stamp() });
+        targets.push({
+          docId: snap.id,
+          before: pick(cur, Object.keys(patch)),
+          after: patch,
+        });
+      });
+
+      if (!targets.length) {
+        throw refuse("كل المنتجات تغيّرت منذ المعاينة — اطلب معاينة جديدة");
+      }
+
+      const summary =
+        `تعديل جماعي (${BULK_LABELS[field] || field}) على ${targets.length} منتجاً` +
+        (stale.length ? `، وتُرك ${stale.length} تغيّر منذ المعاينة` : "");
+      const actionId = recordAction(tx, ctx, {
+        kind: "bulk",
+        collection: "products",
+        docId: proposalId,
+        label: `${targets.length} منتجاً`,
+        summary,
+        targets,
+      });
+      return { ok: true, actionId, changed: targets.length, stale, summary };
+    };
+  },
+
+  undo: async (tx, payload, ctx) =>
+    prepareUndo(
+      tx,
+      safeId(payload.actionId, "معرّف الأثر"),
+      ctx.uid,
+      Array.isArray(payload.docIds) ? payload.docIds.map((v) => String(v)) : undefined,
+    ),
+};
+
+/**
+ * assistantApprove: المالك يضغط «اعتمد» أو «ألغِ» في بطاقة الاقتراح.
+ * الاقتراح لصاحبه وحده، مرّةً واحدة، وخلال ربع ساعة.
+ */
+export const decideProposal = async (
+  proposalId: unknown,
+  uid: string,
+  approve: boolean,
+): Promise<Dict> => {
+  const id = safeId(proposalId, "معرّف الاقتراح");
+  const ref = db().doc(`assistantProposals/${id}`);
+
+  return db().runTransaction(async (tx) => {
+    const p = (await tx.get(ref)).data() as Dict | undefined;
+    if (!p) throw notFound("الاقتراح غير موجود");
+    if (p.uid !== uid) {
+      throw new functions.https.HttpsError("permission-denied", "الاقتراح ليس لك");
+    }
+    if (p.status !== "open") {
+      const prior = (p.result || {}) as Dict;
+      return {
+        ok: p.status === "applied",
+        status: String(p.status),
+        already: true,
+        actionId: prior.actionId || null,
+        ...(prior.reversible === false ? { reversible: false } : {}),
+        ...(prior.serverNote ? { serverNote: String(prior.serverNote) } : {}),
+        summary:
+          p.status === "applied"
+            ? String(prior.summary || "اعتُمد من قبل")
+            : p.status === "rejected"
+              ? "أُلغي من قبل"
+              : "انتهت صلاحيته",
+      };
+    }
+    if (!approve) {
+      tx.update(ref, {
+        status: "rejected",
+        decidedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return { ok: true, status: "rejected", summary: "أُلغي الاقتراح" };
+    }
+    if (Number(p.expiresAtMs) < Date.now()) {
+      tx.update(ref, { status: "expired" });
+      return {
+        ok: false,
+        status: "expired",
+        summary: "انتهت صلاحية الاقتراح (ربع ساعة) — اطلبه من المساعد من جديد",
+      };
+    }
+
+    const prepare = PREPARE[String(p.kind) as ProposalKind];
+    if (!prepare) throw refuse("نوع اقتراح غير معروف");
+
+    const commit = await prepare(
+      tx,
+      (p.payload || {}) as Dict,
+      { uid, conversationId: String(p.conversationId || ""), opId: `proposal:${id}` },
+      id,
+    );
+    const result = commit();
+
+    tx.update(ref, {
+      status: "applied",
+      decidedAt: admin.firestore.FieldValue.serverTimestamp(),
+      result: {
+        actionId: result.actionId || null,
+        summary: result.summary || null,
+        reversible: result.reversible === false ? false : null,
+        serverNote: typeof result.serverNote === "string" ? result.serverNote : null,
+      },
+    });
+    return { ...result, status: "applied" };
+  });
+};
+
+// ==================== سجلّ التعديلات ====================
+
+/**
+ * آخر تعديلات هذا المدير. التصفية بالمعرّف في الذاكرة لا في الاستعلام:
+ * where(uid) + orderBy(createdAt) يحتاج فهرساً مركّباً لأداةٍ تُقرأ نادراً.
+ */
+export const listRecentActions = async (
+  args: Dict,
+  ctx: { uid: string },
+): Promise<Dict> => {
   const limit = clampInt(args.limit, 10, 1, 25);
 
   const snap = await db()
     .collection("assistantActions")
     .orderBy("createdAt", "desc")
-    .limit(limit)
+    .limit(80)
     .get();
 
   return {
-    actions: snap.docs.map((doc) => {
-      const d = doc.data() as Dict;
-      return {
-        actionId: doc.id,
-        productId: String(d.docId || ""),
-        productName: cut(d.productName, 90),
-        summary: cut(d.summary, 90),
-        undone: d.undone === true,
-        at: d.createdAt && (d.createdAt as { toDate?: () => Date }).toDate
-          ? (d.createdAt as { toDate: () => Date }).toDate().toISOString()
-          : null,
-      };
-    }),
+    actions: snap.docs
+      .filter((doc) => doc.get("uid") === ctx.uid)
+      .slice(0, limit)
+      .map((doc) => {
+        const d = doc.data() as Dict;
+        const at = d.createdAt as { toDate?: () => Date } | undefined;
+        const targets = (Array.isArray(d.targets) ? d.targets : []) as Dict[];
+        const remaining = targets.filter((t) => t && t.undone !== true).length;
+        return {
+          actionId: doc.id,
+          kind: String(d.kind || "update"),
+          target: cut(d.productName, 90),
+          summary: cut(d.summary, 120),
+          undone: d.undone === true,
+          ...(d.undone !== true && targets.length && remaining < targets.length
+            ? { partiallyUndone: true, remaining }
+            : {}),
+          at: at && at.toDate ? at.toDate().toISOString() : null,
+        };
+      }),
   };
 };

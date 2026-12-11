@@ -63,6 +63,8 @@ interface ProductRow {
   fromSupplier: boolean;
   supplierPrice: number | null;
   needsTranslation: boolean;
+  /** متغيّرات قد تحمل أسعارها — أداة السعر ترفضها */
+  hasVariants: boolean;
 }
 
 const productRow = (id: string, d: Dict): ProductRow => ({
@@ -80,6 +82,7 @@ const productRow = (id: string, d: Dict): ProductRow => ({
   fromSupplier: d.isSupplierProduct === true,
   supplierPrice: d.supplierPrice == null ? null : money(d.supplierPrice),
   needsTranslation: d.needsTranslation === true,
+  hasVariants: d.hasVariants === true,
 });
 
 const PRODUCT_FIELDS = [
@@ -95,6 +98,7 @@ const PRODUCT_FIELDS = [
   "isSupplierProduct",
   "supplierPrice",
   "needsTranslation",
+  "hasVariants",
 ];
 
 const scanProducts = async (limit: number): Promise<ProductRow[]> => {
@@ -597,6 +601,9 @@ export const orderDetail = async (args: Dict): Promise<Dict> => {
     ...orderRow(snap.id, d),
     subtotal: money(d.subtotal),
     shippingCost: money(d.shippingCost),
+    // ليس بيانات عميل، والمساعد يكتبه — فيقرأ ما كتب
+    trackingNumber: cut(d.trackingNumber, 40) || null,
+    hasTrackingUrl: Boolean(d.trackingUrl),
     paidAt: toIso(d.paidAt),
     updatedAt: toIso(d.updatedAt),
     items: items.slice(0, 30).map((raw) => {

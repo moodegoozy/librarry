@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Store,
   Bell,
@@ -39,6 +39,13 @@ import {
   saveTranslateSettings,
   testTranslateConnection,
 } from "../../services/translate";
+import {
+  EFFORT_LABELS,
+  getAssistantSettings,
+  MODEL_LABELS,
+  saveAssistantSettings,
+} from "../../services/assistant";
+import type { AssistantSettings } from "../../services/assistant";
 import {
   updatePassword,
   EmailAuthProvider,
@@ -158,6 +165,27 @@ const Settings: React.FC = () => {
   const [aiLoading, setAiLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
 
+  // مساعد لوحة التحكم: نفس مفتاح Anthropic، ونموذجه وسقفه من هنا أيضاً
+  const [assistantCfg, setAssistantCfg] = useState<AssistantSettings | null>(
+    null
+  );
+  const [assistantMsg, setAssistantMsg] = useState("");
+  const [assistantLoadError, setAssistantLoadError] = useState("");
+  // مسوّدة السقف: تُحفظ عند الخروج من الحقل أو Enter، لا مع كل ضغطة
+  const [capDraft, setCapDraft] = useState<string | null>(null);
+  // الحفظ متسلسل: طلبان متوازيان قد يصلان الخادم بغير ترتيبهما فيُخزَّن
+  // غير المعروض. وkeySeq يعرف آخر من غيّر كل مفتاح، فلا يُرجع فشلٌ قديم
+  // قيمةً كتبها حفظٌ لاحق نجح.
+  const assistantSaveChain = useRef<Promise<unknown>>(Promise.resolve());
+  const assistantSaveSeq = useRef(0);
+  const assistantKeySeq = useRef<Record<string, number>>({});
+  // آخر قيمة أكّدها الخادم لكل مفتاح: إليها يُرجَع عند الفشل، لا إلى لقطة
+  // العرض — فهذه قد تحمل قيمةً متفائلة لحفظٍ سابق لم يصل بعد.
+  const assistantConfirmed = useRef<Record<string, unknown>>({});
+  // فشلٌ داخل دفعة حفظٍ متتابعة لا يمحوه «تم الحفظ» لحفظٍ جاء بعده
+  const assistantInFlight = useRef(0);
+  const assistantBurstFailed = useRef(false);
+
   const [emailSettings, setEmailSettings] = useState({
     smtpHost: "",
     smtpPort: 587,
@@ -264,9 +292,110 @@ const Settings: React.FC = () => {
       } catch (error) {
         console.error("Error fetching AI settings:", error);
       }
+
+      try {
+        applyAssistantCfg(await getAssistantSettings());
+      } catch (error) {
+        console.error("Error fetching assistant settings:", error);
+        setAssistantLoadError(
+          error instanceof Error ? error.message : "خطأ غير معروف"
+        );
+      }
     };
     fetchGateways();
   }, []);
+
+  const applyAssistantCfg = (cfg: AssistantSettings) => {
+    assistantConfirmed.current = {
+      model: cfg.model,
+      effort: cfg.effort,
+      enabled: cfg.enabled,
+      dailyTokenCap: cfg.dailyTokenCap,
+    };
+    setAssistantCfg(cfg);
+  };
+
+  const reloadAssistant = async () => {
+    setAssistantLoadError("");
+    try {
+      applyAssistantCfg(await getAssistantSettings());
+    } catch (error) {
+      setAssistantLoadError(
+        error instanceof Error ? error.message : "خطأ غير معروف"
+      );
+    }
+  };
+
+  // يُحفظ الحقل فور تغييره، ويُعاد للقيمة السابقة إن رفضه الخادم
+  const patchAssistant = async (patch: {
+    model?: string;
+    effort?: string;
+    enabled?: boolean;
+    dailyTokenCap?: number;
+  }) => {
+    if (!assistantCfg) return;
+    const seq = ++assistantSaveSeq.current;
+    const keys = Object.keys(patch);
+    for (const key of keys) assistantKeySeq.current[key] = seq;
+
+    // أول حفظ في دفعة جديدة يمسح الرسالة؛ داخل الدفعة يبقى الفشل ظاهراً
+    if (assistantInFlight.current === 0) {
+      assistantBurstFailed.current = false;
+      setAssistantMsg("");
+    }
+    assistantInFlight.current++;
+
+    setAssistantCfg((cur) => (cur ? { ...cur, ...patch } : cur));
+
+    const run = assistantSaveChain.current.then(() =>
+      saveAssistantSettings(patch)
+    );
+    assistantSaveChain.current = run.catch(() => undefined);
+
+    try {
+      await run;
+      Object.assign(assistantConfirmed.current, patch);
+      if (seq === assistantSaveSeq.current && !assistantBurstFailed.current) {
+        setAssistantMsg("تم الحفظ ✓");
+      }
+    } catch (error) {
+      assistantBurstFailed.current = true;
+      // المفاتيح التي لم يغيّرها حفظٌ بعده وحدها، ومن الحالة الحاضرة:
+      // إرجاع اللقطة كاملة كان يمحو تغييراً لاحقاً نجح.
+      const stale = keys.filter(
+        (key) => assistantKeySeq.current[key] === seq
+      );
+      setAssistantCfg((cur) => {
+        if (!cur) return cur;
+        const reverted = { ...cur } as unknown as Record<string, unknown>;
+        for (const key of stale) {
+          if (key in assistantConfirmed.current) {
+            reverted[key] = assistantConfirmed.current[key];
+          }
+        }
+        return reverted as unknown as AssistantSettings;
+      });
+      setAssistantMsg(
+        error instanceof Error ? error.message : "تعذّر حفظ إعدادات المساعد"
+      );
+    } finally {
+      assistantInFlight.current--;
+    }
+  };
+
+  // نفس حدود الخادم (assistantSaveSettings): ٢٠ ألفاً إلى ٢٠ مليون رمز
+  const commitCap = () => {
+    if (capDraft === null || !assistantCfg) return;
+    const k = Number(capDraft);
+    if (!Number.isInteger(k) || k < 20 || k > 20000) {
+      setAssistantMsg("السقف اليومي عدد صحيح بين 20 و20000 ألف رمز");
+      return;
+    }
+    setCapDraft(null);
+    if (k * 1000 !== assistantCfg.dailyTokenCap) {
+      patchAssistant({ dailyTokenCap: k * 1000 });
+    }
+  };
 
   const handleSave = async () => {
     setLoading(true);
@@ -325,6 +454,8 @@ const Settings: React.FC = () => {
       await saveTranslateSettings(aiSettings.apiKey);
       setAiSettings({ apiKey: "" });
       await refreshAiSettings();
+      // قسم المساعد يقرأ «هل المفتاح موجود» من نداء آخر — يُحدَّث معه
+      await reloadAssistant();
       alert("تم حفظ مفتاح الترجمة بنجاح");
     } catch (error: any) {
       alert(`فشل الحفظ: ${error.message || "خطأ غير معروف"}`);
@@ -1580,6 +1711,125 @@ const Settings: React.FC = () => {
                         </button>
                       )}
                     </div>
+                  )}
+                </div>
+
+                {/* مساعد لوحة التحكم */}
+                <div className="tabby-settings">
+                  <h3>
+                    <Languages size={18} />
+                    مساعد لوحة التحكم
+                  </h3>
+                  <p className="settings-hint">
+                    يستعمل مفتاح Anthropic نفسه أعلاه. الأقوى أدقّ في التعديل
+                    والتحليل وأغلى، والأرخص يكفي للأسئلة السريعة.
+                  </p>
+
+                  {!assistantCfg ? (
+                    assistantLoadError ? (
+                      <div className="form-group">
+                        <p className="settings-hint">
+                          تعذّر تحميل إعدادات المساعد: {assistantLoadError}
+                        </p>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={reloadAssistant}
+                        >
+                          إعادة المحاولة
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="settings-hint">
+                        جارٍ تحميل إعدادات المساعد…
+                      </p>
+                    )
+                  ) : (
+                    <>
+                      <div className="form-group">
+                        <label>النموذج</label>
+                        <select
+                          value={assistantCfg.model}
+                          onChange={(e) =>
+                            patchAssistant({ model: e.target.value })
+                          }
+                        >
+                          {Object.keys(MODEL_LABELS).map((id) => (
+                            <option key={id} value={id}>
+                              {MODEL_LABELS[id]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="form-group">
+                        <label>مستوى التفكير</label>
+                        <select
+                          value={assistantCfg.effort}
+                          onChange={(e) =>
+                            patchAssistant({ effort: e.target.value })
+                          }
+                        >
+                          {Object.keys(EFFORT_LABELS).map((id) => (
+                            <option key={id} value={id}>
+                              {EFFORT_LABELS[id]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="form-group">
+                        <label>السقف اليومي (ألف رمز)</label>
+                        <input
+                          type="number"
+                          min={20}
+                          max={20000}
+                          step={10}
+                          value={
+                            capDraft ??
+                            String(Math.round(assistantCfg.dailyTokenCap / 1000))
+                          }
+                          onChange={(e) => setCapDraft(e.target.value)}
+                          onBlur={commitCap}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitCap();
+                            }
+                          }}
+                          dir="ltr"
+                        />
+                      </div>
+
+                      <div className="form-group">
+                        <label
+                          style={{
+                            display: "flex",
+                            gap: "8px",
+                            alignItems: "center",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={assistantCfg.enabled}
+                            onChange={(e) =>
+                              patchAssistant({ enabled: e.target.checked })
+                            }
+                          />
+                          المساعد مفعّل
+                        </label>
+                      </div>
+
+                      <p className="settings-hint">
+                        اليوم: {assistantCfg.today.questions} سؤالاً — نحو{" "}
+                        {assistantCfg.today.estimatedSar.toFixed(2)} ر.س
+                        {!assistantCfg.hasApiKey &&
+                          " — أضف المفتاح أعلاه ليعمل المساعد"}
+                      </p>
+                      {assistantMsg && (
+                        <p className="settings-hint">{assistantMsg}</p>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

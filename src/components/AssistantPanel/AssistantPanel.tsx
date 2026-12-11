@@ -10,13 +10,19 @@ import {
 } from "lucide-react";
 import {
   askAssistant,
+  decideAssistantProposal,
+  EFFORT_LABELS,
   getAssistantSettings,
+  MODEL_LABELS,
   saveAssistantSettings,
+  undoAssistantAction,
 } from "../../services/assistant";
 import type {
   AssistantAction,
+  AssistantActionResult,
   AssistantSettings,
   AssistantTurn,
+  ProposalDecision,
 } from "../../services/assistant";
 import "./AssistantPanel.css";
 
@@ -27,6 +33,10 @@ import "./AssistantPanel.css";
  * white-space: pre-wrap، بلا Markdown ولا HTML. وصف منتج قادم من مورد
  * قد يحمل وسماً أو رابطاً، ولو عرضناه مُنسّقاً لصار النموذج قناة لرسم
  * أزرار ووصلات في لوحة المدير. الخادم يحجب الروابط، وهنا لا نُفسِّر شيئاً.
+ *
+ * وبطاقة الاقتراح تُبنى من نتيجة الأداة لا من نصّ الردّ: زرّ «اعتمد» يرسل
+ * معرّف الاقتراح إلى assistantApprove مباشرة، فلا يملك النموذج — ولا نصٌّ
+ * مدسوس في بياناته — أن يعتمد شيئاً بنفسه.
  */
 
 interface Bubble {
@@ -37,7 +47,31 @@ interface Bubble {
   tools?: string[];
   /** الجواب لم يكتمل: بلغ سقف الطول أو الدورات أو انقطع النداء */
   incomplete?: string;
+  /**
+   * ما فعله المالك بالأزرار بعد الردّ (اعتماد، إلغاء، تراجع). يُرسل قبل نصّ
+   * الردّ في التاريخ، ليعرف النموذج في السؤال التالي ما صار فعلاً — قبله لا
+   * بعده، لأن الخادم يقصّ كل دور عند ٤٠٠٠ حرف من آخره.
+   */
+  notes?: string[];
 }
+
+const DECISION_LABELS: Record<string, string> = {
+  applied: "اعتُمد",
+  rejected: "أُلغي",
+  expired: "انتهت صلاحيته",
+};
+
+const showValue = (v: unknown): string => {
+  if (v === true) return "نعم";
+  if (v === false) return "لا";
+  if (v === null || v === undefined || v === "") return "—";
+  return String(v);
+};
+
+const errorText = (e: unknown, fallback: string): string =>
+  e && typeof e === "object" && "message" in e
+    ? String((e as { message: unknown }).message)
+    : fallback;
 
 const SUGGESTIONS = [
   "وش مشاكل المتجر الآن؟",
@@ -45,18 +79,6 @@ const SUGGESTIONS = [
   "أكثر ٥ منتجات مبيعاً هذا الشهر",
   "كم أدين للموردين؟",
 ];
-
-const MODEL_LABELS: Record<string, string> = {
-  "claude-opus-5-5": "الأقوى — Opus",
-  "claude-sonnet-5-5": "متوازن — Sonnet",
-  "claude-haiku-5-5": "الأرخص — Haiku",
-};
-
-const EFFORT_LABELS: Record<string, string> = {
-  low: "سريع واقتصادي",
-  medium: "متوسط",
-  high: "تحليل أعمق",
-};
 
 const AssistantPanel = () => {
   const [open, setOpen] = useState(false);
@@ -67,9 +89,16 @@ const AssistantPanel = () => {
   const [settings, setSettings] = useState<AssistantSettings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
 
+  // ثوانٍ وحدها كانت تُعطي مديرَين فتحا اللوحة في الثانية نفسها المعرّف ذاته
   const conversationId = useRef(
-    `c${Math.floor(Date.now() / 1000).toString(36)}`,
+    `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`,
   );
+  const [decisions, setDecisions] = useState<Record<string, ProposalDecision>>(
+    {},
+  );
+  const [undone, setUndone] = useState<Record<string, boolean>>({});
+  /** اعتمادٌ أو تراجع قيد التنفيذ — زرٌّ واحد في كل مرة */
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -101,7 +130,7 @@ const AssistantPanel = () => {
 
   const send = async (text: string) => {
     const question = text.trim();
-    if (!question || busy) return;
+    if (!question || busy || pendingId) return;
 
     setError("");
     setInput("");
@@ -114,10 +143,28 @@ const AssistantPanel = () => {
     setBusy(true);
 
     try {
-      // نرسل آخر ٢٠ دوراً نصاً فقط — الخادم يرفض أي شيء غير ذلك
-      const turns: AssistantTurn[] = nextBubbles
-        .slice(-20)
-        .map((b) => ({ role: b.role, text: b.text }));
+      // نرسل آخر ٢٠ دوراً نصاً فقط — الخادم يرفض أي شيء غير ذلك، ويُسقط
+      // دور المساعد في صدر النافذة. ملاحظةٌ وقعت على فقاعةٍ خارج ما يُرسل
+      // تُحمل على أول ردٍّ داخله، وإلا ظنّ النموذج أن ما تراجع عنه المالك قائم.
+      const windowed = nextBubbles.slice(-20);
+      let lead = 0;
+      while (lead < windowed.length && windowed[lead].role !== "user") lead++;
+      const kept = windowed.slice(lead);
+      const orphaned = nextBubbles
+        .slice(0, nextBubbles.length - kept.length)
+        .flatMap((b) => b.notes || [])
+        .slice(-8);
+      const carrier = kept.findIndex((b) => b.role === "assistant");
+      const turns: AssistantTurn[] = kept.map((b, k) => {
+        const notes = [
+          ...(k === carrier ? orphaned : []),
+          ...(b.notes || []),
+        ];
+        return {
+          role: b.role,
+          text: notes.length ? `${notes.join("\n")}\n\n${b.text}` : b.text,
+        };
+      });
 
       const res = await askAssistant(turns, conversationId.current);
 
@@ -129,8 +176,8 @@ const AssistantPanel = () => {
             ? "بلغ حدّ الخطوات في سؤال واحد — جزّئ الطلب"
             : undefined;
 
-      setBubbles([
-        ...nextBubbles,
+      setBubbles((prev) => [
+        ...prev,
         {
           role: "assistant",
           text: res.reply,
@@ -140,6 +187,18 @@ const AssistantPanel = () => {
           incomplete,
         },
       ]);
+
+      // تراجعٌ نفّذه النموذج يُطفئ زرّ «تراجع» على الأثر الأصلي
+      const undoneNow = (res.actions || [])
+        .map((a) => a.result?.undoneActionId)
+        .filter((id): id is string => Boolean(id));
+      if (undoneNow.length) {
+        setUndone((prev) => {
+          const next = { ...prev };
+          for (const id of undoneNow) next[id] = true;
+          return next;
+        });
+      }
 
       if (res.usage) {
         setSettings((prev) =>
@@ -159,14 +218,235 @@ const AssistantPanel = () => {
         );
       }
     } catch (e) {
-      const message =
-        e && typeof e === "object" && "message" in e
-          ? String((e as { message: unknown }).message)
-          : "تعذّر الاتصال بالمساعد";
-      setError(message);
+      setError(errorText(e, "تعذّر الاتصال بالمساعد"));
     } finally {
       setBusy(false);
     }
+  };
+
+  const addNote = (bubbleIndex: number, note: string) =>
+    setBubbles((prev) =>
+      prev.map((b, i) =>
+        i === bubbleIndex ? { ...b, notes: [...(b.notes || []), note] } : b,
+      ),
+    );
+
+  const decide = async (
+    bubbleIndex: number,
+    proposalId: string,
+    approve: boolean,
+  ) => {
+    if (busy || pendingId) return;
+    setPendingId(proposalId);
+    setError("");
+
+    try {
+      const res = await decideAssistantProposal(proposalId, approve);
+      setDecisions((prev) => ({ ...prev, [proposalId]: res }));
+
+      if (res.undoneActionId) {
+        const id = res.undoneActionId;
+        setUndone((prev) => ({ ...prev, [id]: true }));
+      }
+
+      addNote(
+        bubbleIndex,
+        res.status === "applied"
+          ? `[اعتمد صاحب المتجر الاقتراح ${proposalId}: ${res.summary || ""}${
+              res.serverNote ? ` — ${res.serverNote}` : ""
+            }]`
+          : res.status === "rejected"
+            ? `[ألغى صاحب المتجر الاقتراح ${proposalId}]`
+            : `[لم يُعتمد الاقتراح ${proposalId}: ${res.summary || ""}]`,
+      );
+    } catch (e) {
+      setError(errorText(e, "تعذّر تنفيذ الاقتراح"));
+    } finally {
+      setPendingId(null);
+    }
+  };
+
+  const undo = async (bubbleIndex: number, actionId: string) => {
+    if (busy || pendingId) return;
+    setPendingId(actionId);
+    setError("");
+
+    try {
+      const res = await undoAssistantAction(actionId);
+      // دفعةٌ أُرجع بعضها: يبقى الزرّ، فما تغيّر منها يُعاد بعد إصلاحه
+      if (!res.partial) setUndone((prev) => ({ ...prev, [actionId]: true }));
+      addNote(
+        bubbleIndex,
+        res.alreadyUndone
+          ? `[التعديل ${actionId} كان قد تُراجع عنه من قبل]`
+          : `[تراجع صاحب المتجر ${res.partial ? "جزئياً " : ""}عن ${actionId}: ${
+              res.summary || ""
+            }${res.serverNote ? ` — ${res.serverNote}` : ""}]`,
+      );
+    } catch (e) {
+      setError(errorText(e, "تعذّر التراجع"));
+    } finally {
+      setPendingId(null);
+    }
+  };
+
+  const undoButton = (
+    actionId: string | undefined,
+    bubbleIndex: number,
+    reversible = true,
+  ) => {
+    if (!actionId) return null;
+    // الإلغاء نهائي: الخادم يرفض التراجع عنه، فزرّه لا يفعل إلا أن يفشل
+    if (!reversible) {
+      return <span className="assistant-undone">نهائي — لا تراجع</span>;
+    }
+    if (undone[actionId]) {
+      return <span className="assistant-undone">تم التراجع</span>;
+    }
+    return (
+      <button
+        type="button"
+        disabled={busy || pendingId !== null}
+        onClick={() => undo(bubbleIndex, actionId)}
+      >
+        {pendingId === actionId ? (
+          <Loader2 size={13} className="assistant-spin" />
+        ) : (
+          <Undo2 size={13} />
+        )}{" "}
+        تراجع
+      </button>
+    );
+  };
+
+  const renderProposal = (
+    r: AssistantActionResult,
+    bubbleIndex: number,
+    key: number,
+  ) => {
+    const id = r.proposalId as string;
+    const decision = decisions[id];
+
+    return (
+      <div key={key} className="assistant-proposal">
+        <div className="assistant-proposal-head">
+          <strong>{r.title || "اقتراح"}</strong>
+          <span>
+            {decision
+              ? DECISION_LABELS[decision.status] || decision.status
+              : "اقتراح — لم يُطبَّق"}
+          </span>
+        </div>
+
+        {r.reason && <div className="assistant-proposal-reason">{r.reason}</div>}
+
+        {/* كل ما يكتبه الاعتماد: ما لا يراه المالك هنا لا يُعتمد */}
+        {r.details && r.details.length > 0 && (
+          <ul className="assistant-proposal-details">
+            {r.details.map((d, k) => (
+              <li key={k}>{d}</li>
+            ))}
+          </ul>
+        )}
+
+        {r.description && (
+          <details className="assistant-proposal-desc">
+            <summary>الوصف الذي سيُكتب</summary>
+            <p>{r.description}</p>
+          </details>
+        )}
+
+        {r.images && r.images.length > 0 && (
+          <div className="assistant-proposal-images">
+            {r.images.map((src) => (
+              <img
+                key={src}
+                src={src}
+                alt=""
+                loading="lazy"
+                referrerPolicy="no-referrer"
+              />
+            ))}
+          </div>
+        )}
+
+        {r.rows && r.rows.length > 0 && (
+          <div className="assistant-proposal-rows">
+            {r.rows.map((row, k) => (
+              <div
+                key={`${row.productId}-${k}`}
+                className={row.flag ? "flagged" : undefined}
+              >
+                <span className="assistant-row-name">
+                  {row.name || row.productId}
+                </span>
+                <span className="assistant-row-change">
+                  {showValue(row.from)} ← {showValue(row.to)}
+                </span>
+                {row.flag && (
+                  <span className="assistant-row-flag">
+                    {row.flag === "below_cost"
+                      ? `عند التكلفة أو تحتها (${showValue(row.cost)})`
+                      : "قفزة كبيرة"}
+                  </span>
+                )}
+                {row.clearOldPrice && (
+                  <span className="assistant-row-flag">
+                    يُزال المشطوب {showValue(row.oldFrom)}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {r.skipped && r.skipped.length > 0 && (
+          <div className="assistant-proposal-reason">
+            مستثنى {r.skipped.length}:{" "}
+            {r.skipped
+              .slice(0, 3)
+              .map((s) => `${s.name || s.productId} (${s.reason || ""})`)
+              .join("، ")}
+          </div>
+        )}
+
+        {decision ? (
+          <div className="assistant-action">
+            <div className="assistant-action-text">
+              <span>{decision.summary}</span>
+              {decision.serverNote && <small>{decision.serverNote}</small>}
+            </div>
+            {decision.status === "applied" &&
+              undoButton(
+                decision.actionId || undefined,
+                bubbleIndex,
+                decision.reversible !== false,
+              )}
+          </div>
+        ) : (
+          <div className="assistant-proposal-buttons">
+            <button
+              type="button"
+              className="approve"
+              disabled={busy || pendingId !== null}
+              onClick={() => decide(bubbleIndex, id, true)}
+            >
+              {pendingId === id && (
+                <Loader2 size={13} className="assistant-spin" />
+              )}
+              اعتمد
+            </button>
+            <button
+              type="button"
+              disabled={busy || pendingId !== null}
+              onClick={() => decide(bubbleIndex, id, false)}
+            >
+              ألغِ
+            </button>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const patchSettings = async (patch: Partial<AssistantSettings>) => {
@@ -302,8 +582,9 @@ const AssistantPanel = () => {
         {bubbles.length === 0 && (
           <div className="assistant-empty">
             <p>
-              اسألني عن أرقام متجرك، أو كلّفني بعمل: تحسين أسماء المنتجات،
-              ترتيب صورها، نقل منتج لتصنيفه الصحيح، أو إخفاء منتج نافد.
+              اسألني عن أرقام متجرك، أو كلّفني بعمل: سعر أو مخزون، أسماء
+              المنتجات وصورها، منتج جديد، حالة طلب، أو تعديل جماعي — وما كان
+              كبيراً أعرضه عليك لتعتمده.
             </p>
             <div className="assistant-chips">
               {SUGGESTIONS.map((s) => (
@@ -321,20 +602,32 @@ const AssistantPanel = () => {
 
             {b.actions && b.actions.length > 0 && (
               <div className="assistant-actions">
-                {b.actions.map((a, j) => (
-                  <div key={j} className="assistant-action">
-                    <span>{a.result?.summary || a.tool}</span>
-                    {a.result?.actionId && !a.result?.alreadyUndone && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          send(`ارجع التعديل رقم ${a.result.actionId}`)
-                        }
-                      >
-                        <Undo2 size={13} /> تراجع
-                      </button>
-                    )}
-                  </div>
+                {b.actions.map((a, j) =>
+                  a.result?.proposed && a.result.proposalId ? (
+                    renderProposal(a.result, i, j)
+                  ) : (
+                    <div key={j} className="assistant-action">
+                      <div className="assistant-action-text">
+                        <span>{a.result?.summary || a.tool}</span>
+                        {a.result?.serverNote && (
+                          <small>{a.result.serverNote}</small>
+                        )}
+                      </div>
+                      {undoButton(
+                        a.result?.actionId,
+                        i,
+                        a.result?.reversible !== false,
+                      )}
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
+
+            {b.notes && b.notes.length > 0 && (
+              <div className="assistant-notes">
+                {b.notes.map((n, j) => (
+                  <div key={j}>{n}</div>
                 ))}
               </div>
             )}
@@ -393,7 +686,11 @@ const AssistantPanel = () => {
           maxLength={4000}
           disabled={busy}
         />
-        <button type="submit" disabled={busy || !input.trim()} title="إرسال">
+        <button
+          type="submit"
+          disabled={busy || pendingId !== null || !input.trim()}
+          title="إرسال"
+        >
           <Send size={16} />
         </button>
       </form>
@@ -401,8 +698,10 @@ const AssistantPanel = () => {
       {/* ثابت في الواجهة لا في ردّ النموذج: نصّ يكتبه المساعد لا يستطيع
           إزالته أو تعديله، فيبقى التحذير صادقاً دائماً. */}
       <div className="assistant-foot">
-        يقرأ بياناتك ويعدّل نصوص المنتجات فقط. لا يعدّل الأسعار ولا المخزون
-        ولا الطلبات — راجع أي رقم من صفحته في اللوحة.
+        التعديلات الكبيرة والجماعية والمنتجات الجديدة تنتظر «اعتمد» منك، وكل
+        تعديل يُتراجع عنه ما لم يتغيّر بعده — إلا إلغاء الطلب فنهائي، وإيميل
+        حالة الطلب يصل العميل فوراً. لا يلمس حالة الدفع ولا المستحقات ولا
+        الإعدادات.
       </div>
     </div>
   );

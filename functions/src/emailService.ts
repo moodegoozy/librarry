@@ -457,12 +457,32 @@ export const sendOrderStatusUpdateEmail = async (order: {
       },
     });
 
+    // رقم التتبّع يكتبه المدير ومزامنة CJ والمساعد، ويُطبع داخل HTML: يُهرَّب.
+    // والرابط يُقبل http(s) فقط ويُطبَّع، فلا يخرج من سمة href.
+    const esc = (v: unknown) =>
+      String(v == null ? "" : v)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    let safeTrackingUrl = "";
+    try {
+      const u = new URL(String(order.trackingUrl || ""));
+      // م5زن يكتب روابط http أيضاً؛ المرفوض javascript: وdata: وأمثالهما
+      if (u.protocol === "https:" || u.protocol === "http:") {
+        safeTrackingUrl = esc(u.href);
+      }
+    } catch (e) {
+      safeTrackingUrl = "";
+    }
+
     const trackingHtml = order.trackingNumber
       ? `
       <div style="background: #ede9fe; border-radius: 12px; padding: 20px; margin-top: 20px; text-align: center;">
         <p style="color: #7c3aed; margin: 0 0 10px 0; font-size: 14px;">رقم التتبع</p>
-        <p style="color: #5b21b6; margin: 0; font-size: 20px; font-weight: 700;">${order.trackingNumber}</p>
-        ${order.trackingUrl ? `<a href="${order.trackingUrl}" style="display: inline-block; margin-top: 15px; background: #8b5cf6; color: white; padding: 10px 25px; border-radius: 8px; text-decoration: none; font-weight: 600;">تتبع الشحنة</a>` : ""}
+        <p style="color: #5b21b6; margin: 0; font-size: 20px; font-weight: 700;">${esc(order.trackingNumber)}</p>
+        ${safeTrackingUrl ? `<a href="${safeTrackingUrl}" style="display: inline-block; margin-top: 15px; background: #8b5cf6; color: white; padding: 10px 25px; border-radius: 8px; text-decoration: none; font-weight: 600;">تتبع الشحنة</a>` : ""}
       </div>
     `
       : "";

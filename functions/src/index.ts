@@ -42,9 +42,11 @@ export {
 
 // ==================== مساعد لوحة التحكم ====================
 export {
+  assistantApprove,
   assistantChat,
   assistantGetSettings,
   assistantSaveSettings,
+  assistantUndo,
 } from "./assistant";
 
 // ==================== WooCommerce-compatible REST API (m5azn) ====================

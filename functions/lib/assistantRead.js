@@ -79,6 +79,7 @@ const productRow = (id, d) => ({
     fromSupplier: d.isSupplierProduct === true,
     supplierPrice: d.supplierPrice == null ? null : (0, assistantHelpers_1.money)(d.supplierPrice),
     needsTranslation: d.needsTranslation === true,
+    hasVariants: d.hasVariants === true,
 });
 const PRODUCT_FIELDS = [
     "name",
@@ -93,6 +94,7 @@ const PRODUCT_FIELDS = [
     "isSupplierProduct",
     "supplierPrice",
     "needsTranslation",
+    "hasVariants",
 ];
 const scanProducts = async (limit) => {
     const snap = await db()
@@ -512,6 +514,9 @@ const orderDetail = async (args) => {
         ...orderRow(snap.id, d),
         subtotal: (0, assistantHelpers_1.money)(d.subtotal),
         shippingCost: (0, assistantHelpers_1.money)(d.shippingCost),
+        // ليس بيانات عميل، والمساعد يكتبه — فيقرأ ما كتب
+        trackingNumber: (0, assistantHelpers_1.cut)(d.trackingNumber, 40) || null,
+        hasTrackingUrl: Boolean(d.trackingUrl),
         paidAt: (0, assistantHelpers_1.toIso)(d.paidAt),
         updatedAt: (0, assistantHelpers_1.toIso)(d.updatedAt),
         items: items.slice(0, 30).map((raw) => {
