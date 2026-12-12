@@ -45,6 +45,7 @@ export {
   assistantApprove,
   assistantChat,
   assistantGetSettings,
+  assistantImageKey,
   assistantSaveSettings,
   assistantUndo,
 } from "./assistant";

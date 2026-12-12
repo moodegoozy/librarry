@@ -12,6 +12,7 @@ import {
   Mail,
   Languages,
   Sparkles,
+  ImageIcon,
 } from "lucide-react";
 import { useStore } from "../../store/useStore";
 import { getSettings, updateSettings } from "../../services/firestore";
@@ -44,6 +45,7 @@ import {
 import {
   EFFORT_LABELS,
   getAssistantSettings,
+  manageImageKey,
   MODEL_LABELS,
   saveAssistantSettings,
 } from "../../services/assistant";
@@ -192,6 +194,25 @@ const Settings: React.FC = () => {
   const [assistantLoadError, setAssistantLoadError] = useState("");
   // مسوّدة السقف: تُحفظ عند الخروج من الحقل أو Enter، لا مع كل ضغطة
   const [capDraft, setCapDraft] = useState<string | null>(null);
+  // خدمة تحسين الصور: المفتاح يُكتب ولا يُقرأ، والسقف بالصور لا بالرموز.
+  // الخدمة المختارة تُحفظ مع مفتاحها، فقبل الحفظ هي مسوّدة فقط.
+  const [imageProviderDraft, setImageProviderDraft] = useState<string | null>(
+    null
+  );
+  const [imageKeyDraft, setImageKeyDraft] = useState("");
+  const [pixianIdDraft, setPixianIdDraft] = useState("");
+  const [pixianSecretDraft, setPixianSecretDraft] = useState("");
+  const [imageKeyBusy, setImageKeyBusy] = useState(false);
+  const [imageKeyMsg, setImageKeyMsg] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [imageCapDraft, setImageCapDraft] = useState<string | null>(null);
+  // رسالة السقف بجانب حقله: رسالة بطاقة المساعد أعلى الصفحة لا تُرى من هنا
+  const [imageCapMsg, setImageCapMsg] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   // الحفظ متسلسل: طلبان متوازيان قد يصلان الخادم بغير ترتيبهما فيُخزَّن
   // غير المعروض. وkeySeq يعرف آخر من غيّر كل مفتاح، فلا يُرجع فشلٌ قديم
   // قيمةً كتبها حفظٌ لاحق نجح.
@@ -330,6 +351,7 @@ const Settings: React.FC = () => {
       effort: cfg.effort,
       enabled: cfg.enabled,
       dailyTokenCap: cfg.dailyTokenCap,
+      imageDailyCap: cfg.imageDailyCap,
     };
     setAssistantCfg(cfg);
   };
@@ -346,13 +368,18 @@ const Settings: React.FC = () => {
   };
 
   // يُحفظ الحقل فور تغييره، ويُعاد للقيمة السابقة إن رفضه الخادم
-  const patchAssistant = async (patch: {
-    model?: string;
-    effort?: string;
-    enabled?: boolean;
-    dailyTokenCap?: number;
-  }) => {
-    if (!assistantCfg) return;
+  // quiet: النتيجة تُعرض بجانب الحقل الذي استدعى الحفظ، لا في بطاقة المساعد
+  const patchAssistant = async (
+    patch: {
+      model?: string;
+      effort?: string;
+      enabled?: boolean;
+      dailyTokenCap?: number;
+      imageDailyCap?: number;
+    },
+    opts: { quiet?: boolean } = {}
+  ): Promise<{ ok: boolean; message?: string }> => {
+    if (!assistantCfg) return { ok: false, message: "الإعدادات لم تُحمَّل بعد" };
     const seq = ++assistantSaveSeq.current;
     const keys = Object.keys(patch);
     for (const key of keys) assistantKeySeq.current[key] = seq;
@@ -374,9 +401,14 @@ const Settings: React.FC = () => {
     try {
       await run;
       Object.assign(assistantConfirmed.current, patch);
-      if (seq === assistantSaveSeq.current && !assistantBurstFailed.current) {
+      if (
+        !opts.quiet &&
+        seq === assistantSaveSeq.current &&
+        !assistantBurstFailed.current
+      ) {
         setAssistantMsg("تم الحفظ ✓");
       }
+      return { ok: true };
     } catch (error) {
       assistantBurstFailed.current = true;
       // المفاتيح التي لم يغيّرها حفظٌ بعده وحدها، ومن الحالة الحاضرة:
@@ -394,9 +426,10 @@ const Settings: React.FC = () => {
         }
         return reverted as unknown as AssistantSettings;
       });
-      setAssistantMsg(
-        error instanceof Error ? error.message : "تعذّر حفظ إعدادات المساعد"
-      );
+      const message =
+        error instanceof Error ? error.message : "تعذّر حفظ إعدادات المساعد";
+      if (!opts.quiet) setAssistantMsg(message);
+      return { ok: false, message };
     } finally {
       assistantInFlight.current--;
     }
@@ -413,6 +446,98 @@ const Settings: React.FC = () => {
     setCapDraft(null);
     if (k * 1000 !== assistantCfg.dailyTokenCap) {
       patchAssistant({ dailyTokenCap: k * 1000 });
+    }
+  };
+
+  // نفس حدود الخادم: ٠ (موقوف) إلى ٥٠٠ صورة في اليوم
+  const commitImageCap = async () => {
+    if (imageCapDraft === null || !assistantCfg) return;
+    // حقلٌ أُفرغ ثم تُرك: لا تغيير — Number("") صفرٌ كان يوقف التحسين بصمت
+    if (imageCapDraft.trim() === "") {
+      setImageCapDraft(null);
+      return;
+    }
+    const n = Number(imageCapDraft);
+    if (!Number.isInteger(n) || n < 0 || n > 500) {
+      setImageCapMsg({
+        ok: false,
+        text: "سقف تحسين الصور عدد صحيح بين 0 و500 صورة — لم يُحفظ",
+      });
+      return;
+    }
+    setImageCapDraft(null);
+    if (n === assistantCfg.imageDailyCap) {
+      setImageCapMsg(null);
+      return;
+    }
+    setImageCapMsg(null);
+    const res = await patchAssistant({ imageDailyCap: n }, { quiet: true });
+    setImageCapMsg(
+      res.ok
+        ? {
+            ok: true,
+            text:
+              n === 0
+                ? "حُفظ — التحسين موقوف (السقف صفر)"
+                : `حُفظ — ${n} صورة في اليوم للمتجر كله`,
+          }
+        : { ok: false, text: res.message || "تعذّر حفظ السقف" }
+    );
+  };
+
+  const imageProvider =
+    imageProviderDraft ?? assistantCfg?.imageProvider ?? "pixian";
+  const imageDraftFilled =
+    imageProvider === "pixian"
+      ? Boolean(pixianIdDraft && pixianSecretDraft)
+      : Boolean(imageKeyDraft);
+  const imageDraftPartial =
+    imageProvider === "pixian" && Boolean(pixianIdDraft) !== Boolean(pixianSecretDraft);
+  const savedKeyIsThisProvider = Boolean(
+    assistantCfg?.hasImageKey && assistantCfg.imageProvider === imageProvider
+  );
+
+  const runImageKey = async (action: "save" | "test" | "clear") => {
+    if (action !== "clear" && imageDraftPartial) {
+      setImageKeyMsg({ ok: false, text: "أدخل المعرّف (API Id) والسرّ (API Secret) معاً" });
+      return;
+    }
+    if (action === "save" && !imageDraftFilled) {
+      setImageKeyMsg({ ok: false, text: "الصق المفتاح أولاً" });
+      return;
+    }
+    if (
+      action === "clear" &&
+      !window.confirm("إزالة مفتاح خدمة الصور توقف تحسين الصور. متأكد؟")
+    ) {
+      return;
+    }
+    setImageKeyBusy(true);
+    setImageKeyMsg(null);
+    try {
+      const res = await manageImageKey(
+        action,
+        action === "clear" || !imageDraftFilled
+          ? { provider: imageProvider }
+          : imageProvider === "pixian"
+            ? { provider: "pixian", apiId: pixianIdDraft, apiSecret: pixianSecretDraft }
+            : { provider: "photoroom", apiKey: imageKeyDraft },
+      );
+      setImageKeyMsg({ ok: res.ok && !res.warn, text: res.message });
+      if (action !== "test" && res.ok) {
+        setImageKeyDraft("");
+        setPixianIdDraft("");
+        setPixianSecretDraft("");
+        setImageProviderDraft(null);
+        await reloadAssistant();
+      }
+    } catch (error) {
+      setImageKeyMsg({
+        ok: false,
+        text: error instanceof Error ? error.message : "تعذّر الاتصال بالخادم",
+      });
+    } finally {
+      setImageKeyBusy(false);
     }
   };
 
@@ -1855,6 +1980,268 @@ const Settings: React.FC = () => {
                       {assistantMsg && (
                         <p className="settings-hint">{assistantMsg}</p>
                       )}
+                    </>
+                  )}
+                </div>
+
+                {/* تحسين صور المنتجات */}
+                <div className="tabby-settings">
+                  <h3>
+                    <ImageIcon size={18} />
+                    صور المنتجات
+                  </h3>
+                  <p className="settings-hint">
+                    المساعد يرى صور منتجاتك بمفتاح Anthropic نفسه: يرتّبها،
+                    ويحذف الرديئة والميتة، ويخبرك بما يحتاج تصويراً جديداً.
+                    أما التحسين — المنتج على خلفية بيضاء نقية مربعة بمقاس
+                    موحّد — فعبر خدمة صور مدفوعة: يعرض المساعد الصورة قبل وبعد
+                    لتعتمدها، وتُخصم الصورة من رصيدك عند المعاينة ولو لم
+                    تعتمدها.
+                  </p>
+
+                  {assistantCfg && (
+                    <>
+                      <div className="form-group">
+                        <label>خدمة التحسين</label>
+                        <select
+                          value={imageProvider}
+                          onChange={(e) => {
+                            setImageProviderDraft(e.target.value);
+                            setImageKeyMsg(null);
+                          }}
+                        >
+                          <option value="pixian">
+                            Pixian — الأرخص، رصيد بلا اشتراك (موصى به)
+                          </option>
+                          <option value="photoroom">
+                            Photoroom — اشتراك شهري
+                          </option>
+                        </select>
+                        <small className="settings-hint" style={{ display: "block", marginTop: "6px" }}>
+                          {imageProvider === "pixian" ? (
+                            <>
+                              أقل من ٠٫٠٠٤ دولار للصورة؛ أصغر باقة ٥ دولارات (٢٥٠
+                              نقطة تكفي أكثر من ألف صورة) وتبقى صالحة سنتين من آخر
+                              شراء. أنشئ حساباً
+                              وخذ المعرّف والسرّ من{" "}
+                              <a
+                                href="https://pixian.ai/api"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                صفحة Pixian API
+                              </a>
+                              ، واشترِ باقة من{" "}
+                              <a
+                                href="https://pixian.ai/pricing"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                صفحة الأسعار
+                              </a>
+                              .
+                            </>
+                          ) : (
+                            <>
+                              ٠٫١ دولار للصورة؛ أرخص خطة ٢٠ دولاراً شهرياً
+                              تكفي ٢٠٠ تحسين، وما لا يُستعمل لا يُرحَّل. خذ
+                              المفتاح من{" "}
+                              <a
+                                href="https://app.photoroom.com/api-dashboard"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                لوحة Photoroom
+                              </a>
+                              . المفتاح الذي يبدأ بـ sandbox_ مجاني للتجربة
+                              لكنه يطبع علامة مائية.
+                            </>
+                          )}
+                        </small>
+                      </div>
+
+                      {imageProvider === "pixian" ? (
+                        <div className="form-row">
+                          <div className="form-group">
+                            <label>المعرّف (API Id)</label>
+                            <input
+                              type="text"
+                              value={pixianIdDraft}
+                              onChange={(e) =>
+                                setPixianIdDraft(e.target.value.trim())
+                              }
+                              placeholder={
+                                savedKeyIsThisProvider
+                                  ? assistantCfg.imageKeyMasked
+                                  : "px…"
+                              }
+                              autoComplete="off"
+                              dir="ltr"
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label>السرّ (API Secret)</label>
+                            <input
+                              type="password"
+                              value={pixianSecretDraft}
+                              onChange={(e) =>
+                                setPixianSecretDraft(e.target.value.trim())
+                              }
+                              placeholder={savedKeyIsThisProvider ? "••••••••" : ""}
+                              autoComplete="new-password"
+                              dir="ltr"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="form-group">
+                          <label>مفتاح Photoroom API</label>
+                          <input
+                            type="password"
+                            value={imageKeyDraft}
+                            onChange={(e) =>
+                              setImageKeyDraft(e.target.value.trim())
+                            }
+                            placeholder={
+                              savedKeyIsThisProvider
+                                ? assistantCfg.imageKeyMasked
+                                : "الصق المفتاح هنا"
+                            }
+                            autoComplete="new-password"
+                            dir="ltr"
+                          />
+                        </div>
+                      )}
+
+                      <small
+                        style={{
+                          display: "block",
+                          marginBottom: "10px",
+                          color: !assistantCfg.hasImageKey
+                            ? "#64748b"
+                            : assistantCfg.imageDailyCap === 0
+                              ? "#b45309"
+                              : "var(--success)",
+                          fontWeight: 600,
+                        }}
+                      >
+                        {assistantCfg.hasImageKey
+                          ? `✓ مفتاح ${
+                              assistantCfg.imageProvider === "photoroom"
+                                ? "Photoroom"
+                                : "Pixian"
+                            } محفوظ — ${
+                              assistantCfg.imageDailyCap === 0
+                                ? "التحسين موقوف (السقف اليومي صفر)"
+                                : "التحسين يعمل"
+                            }${
+                              assistantCfg.imageTestKey
+                                ? " (مفتاح تجريبي: الصور بعلامة مائية — لا تعتمدها)"
+                                : ""
+                            }${
+                              assistantCfg.imageProvider !== imageProvider
+                                ? ". حفظ مفتاح للخدمة المختارة يستبدله"
+                                : ""
+                            }`
+                          : "لا مفتاح — المساعد يرى الصور ويرتّبها، والتحسين متوقف"}
+                      </small>
+
+                      <div className="tabby-actions">
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={() => runImageKey("test")}
+                          disabled={
+                            imageKeyBusy ||
+                            (!imageDraftFilled && !savedKeyIsThisProvider)
+                          }
+                        >
+                          {imageKeyBusy ? (
+                            <Loader className="spinner" size={16} />
+                          ) : (
+                            "اختبار المفتاح"
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => runImageKey("save")}
+                          disabled={imageKeyBusy || !imageDraftFilled}
+                        >
+                          {imageKeyBusy ? (
+                            <Loader className="spinner" size={16} />
+                          ) : (
+                            "حفظ المفتاح"
+                          )}
+                        </button>
+                        {assistantCfg.hasImageKey && (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => runImageKey("clear")}
+                            disabled={imageKeyBusy}
+                          >
+                            إزالة المفتاح
+                          </button>
+                        )}
+                      </div>
+
+                      {imageKeyMsg && (
+                        <p
+                          className="settings-hint"
+                          style={{
+                            color: imageKeyMsg.ok ? "var(--success)" : "#b91c1c",
+                          }}
+                        >
+                          {imageKeyMsg.text}
+                        </p>
+                      )}
+
+                      <div className="form-group" style={{ marginTop: "14px" }}>
+                        <label>سقف التحسين اليومي (صورة)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={1}
+                          value={
+                            imageCapDraft ?? String(assistantCfg.imageDailyCap)
+                          }
+                          onChange={(e) => {
+                            setImageCapDraft(e.target.value);
+                            setImageCapMsg(null);
+                          }}
+                          onBlur={() => void commitImageCap()}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitImageCap();
+                            }
+                          }}
+                          dir="ltr"
+                        />
+                        {imageCapMsg && (
+                          <small
+                            style={{
+                              display: "block",
+                              marginTop: "6px",
+                              fontWeight: 600,
+                              color: imageCapMsg.ok
+                                ? "var(--success)"
+                                : "#b91c1c",
+                            }}
+                          >
+                            {imageCapMsg.text}
+                          </small>
+                        )}
+                      </div>
+
+                      <p className="settings-hint">
+                        اليوم: {assistantCfg.today.imageEdits} من{" "}
+                        {assistantCfg.imageDailyCap} صورة للمتجر كله (كل
+                        المديرين) — وفي الرسالة الواحدة ٤ صور كحدٍّ أقصى. صفرٌ
+                        يوقف التحسين.
+                      </p>
                     </>
                   )}
                 </div>

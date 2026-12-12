@@ -37,6 +37,13 @@ export interface ProposalRow {
   oldFrom?: number;
 }
 
+/** صورة يبدّلها الاعتماد في موضعها: الحاضرة ← الجديدة */
+export interface ImagePair {
+  index: number;
+  before: string;
+  after: string;
+}
+
 export interface AssistantActionResult {
   ok?: boolean;
   summary?: string;
@@ -64,6 +71,8 @@ export interface AssistantActionResult {
   details?: string[];
   /** وصف منتجٍ جديد كاملاً */
   description?: string;
+  /** تحسين صورة أو التراجع عنه: تُرى الصورتان جنباً إلى جنب */
+  imagePairs?: ImagePair[];
   /** false: الإلغاء نهائي — لا زرّ تراجع */
   reversible?: boolean;
   /** تراجعٌ عن دفعة أُرجع بعضها: الأثر يبقى قابلاً لإعادة المحاولة */
@@ -167,11 +176,20 @@ export interface AssistantSettings {
   effort: string;
   enabled: boolean;
   dailyTokenCap: number;
+  /** خدمة تحسين الصور: المفتاح لا يعود كاملاً أبداً */
+  hasImageKey: boolean;
+  /** pixian | photoroom */
+  imageProvider: string;
+  imageKeyMasked: string;
+  /** مفتاح Photoroom تجريبي (sandbox_): الصور تخرج بعلامة مائية */
+  imageTestKey: boolean;
+  imageDailyCap: number;
   today: {
     questions: number;
     billableTokens: number;
     remainingTokens: number;
     estimatedSar: number;
+    imageEdits: number;
   };
 }
 
@@ -189,8 +207,35 @@ export async function saveAssistantSettings(patch: {
   effort?: string;
   enabled?: boolean;
   dailyTokenCap?: number;
+  imageDailyCap?: number;
 }): Promise<{ success: boolean; message: string }> {
   const fn = httpsCallable(functions, "assistantSaveSettings");
   const result = await fn(patch);
   return result.data as { success: boolean; message: string };
+}
+
+export interface ImageKeyInput {
+  /** pixian | photoroom */
+  provider: string;
+  /** Photoroom */
+  apiKey?: string;
+  /** Pixian */
+  apiId?: string;
+  apiSecret?: string;
+}
+
+/**
+ * مفتاح خدمة الصور: يُكتب ويُفحص ويُزال، ولا يُقرأ. الحفظ يفحصه عند الخدمة
+ * أولاً، فمفتاحٌ مرفوض لا يُحفظ؛ وwarn: حُفظ مع تنبيه (رصيد صفر، تعذّر الفحص).
+ */
+export async function manageImageKey(
+  action: "save" | "test" | "clear",
+  input?: ImageKeyInput,
+): Promise<{ ok: boolean; message: string; warn?: boolean }> {
+  const fn = httpsCallable<
+    { action: string } & Partial<ImageKeyInput>,
+    { ok: boolean; message: string; warn?: boolean }
+  >(functions, "assistantImageKey");
+  const result = await fn({ action, ...(input || {}) });
+  return result.data;
 }

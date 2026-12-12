@@ -183,7 +183,11 @@ const AssistantPanel = () => {
           ? "الجواب طويل وقُطع — اسأل عن جزء أصغر"
           : res.stoppedBy === "round_limit" || res.stoppedBy === "tool_limit"
             ? "بلغ حدّ الخطوات في سؤال واحد — جزّئ الطلب"
-            : undefined;
+            : res.stoppedBy === "timeout"
+              ? "انتهى وقت الرسالة قبل الإكمال — راجع ما طُبّق أدناه، واطلب الباقي في رسالة جديدة"
+              : res.stoppedBy === "cap"
+                ? "بلغ سقف الاستهلاك اليومي قبل الإكمال — ارفعه من الإعدادات أو انتظر للغد"
+                : undefined;
 
       setBubbles((prev) => [
         ...prev,
@@ -363,6 +367,37 @@ const AssistantPanel = () => {
             <summary>الوصف الذي سيُكتب</summary>
             <p>{r.description}</p>
           </details>
+        )}
+
+        {/* تحسين صورة: الحاضرة يميناً والتي يكتبها الاعتماد يساراً */}
+        {r.imagePairs && r.imagePairs.length > 0 && (
+          <div className="assistant-image-pairs">
+            {r.imagePairs.map((p) => (
+              <div key={`${p.index}-${p.after}`} className="assistant-image-pair">
+                {[
+                  { src: p.before, label: "قبل" },
+                  { src: p.after, label: "بعد" },
+                ].map((side) => (
+                  <figure key={side.label}>
+                    <a href={side.src} target="_blank" rel="noopener noreferrer">
+                      <img
+                        src={side.src}
+                        alt={side.label}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                      />
+                    </a>
+                    <figcaption>
+                      {side.label}
+                      {r.imagePairs && r.imagePairs.length > 1
+                        ? ` — الصورة ${p.index + 1}`
+                        : ""}
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            ))}
+          </div>
         )}
 
         {r.images && r.images.length > 0 && (

@@ -341,6 +341,45 @@
   background: #fff;
 }
 
+.assistant-image-pairs {
+  display: grid;
+  gap: 8px;
+}
+
+.assistant-image-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.assistant-image-pair figure {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+}
+
+.assistant-image-pair a {
+  display: block;
+  width: 100%;
+}
+
+.assistant-image-pair img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+}
+
+.assistant-image-pair figcaption {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+
 .assistant-proposal-rows {
   max-height: 210px;
   overflow-y: auto;

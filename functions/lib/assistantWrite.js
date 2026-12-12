@@ -33,10 +33,12 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.listRecentActions = exports.decideProposal = exports.undoChange = exports.runUndo = exports.proposeBulkUpdate = exports.setOrderStatus = exports.setOrderTracking = exports.createProduct = exports.setProductStock = exports.setProductPrice = exports.removeProductImages = exports.setMainImage = exports.setProductVisibility = exports.setProductCategory = exports.updateProductText = void 0;
+exports.listRecentActions = exports.decideProposal = exports.undoChange = exports.runUndo = exports.proposeBulkUpdate = exports.setOrderStatus = exports.setOrderTracking = exports.createProduct = exports.setProductStock = exports.setProductPrice = exports.enhanceProductImage = exports.removeProductImages = exports.setMainImage = exports.noteInspection = exports.setProductVisibility = exports.setProductCategory = exports.updateProductText = void 0;
 const admin = __importStar(require("firebase-admin"));
 const functions = __importStar(require("firebase-functions"));
+const crypto_1 = require("crypto");
 const assistantHelpers_1 = require("./assistantHelpers");
+const assistantImages_1 = require("./assistantImages");
 /**
  * أدوات التعديل.
  *
@@ -159,13 +161,31 @@ const MAX_STOCK = 100000;
 const MAX_BULK = 100;
 /** اقتراحٌ يُعتمد بعد ربع ساعة لم يعد يصف المتجر كما هو */
 const PROPOSAL_TTL_MS = 15 * 60 * 1000;
+/**
+ * معاينة الصورة دُفع ثمنها، والاعتماد يعيد فحص الصورة الأصلية في المعاملة:
+ * ربع ساعة كانت ترمي معاينةً مدفوعة لمنتجٍ لم يتغيّر وتطلب دفعها ثانية.
+ */
+const IMAGE_PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const ttlOf = (kind) => kind === "image" ? IMAGE_PROPOSAL_TTL_MS : PROPOSAL_TTL_MS;
+const ttlLabel = (kind) => kind === "image" ? "سبعة أيام" : "ربع ساعة";
+/** ما بقي من وقت الرسالة */
+const timeLeft = (ctx) => Number.isFinite(ctx.deadlineAt) ? ctx.deadlineAt - Date.now() : Number.POSITIVE_INFINITY;
 // ==================== محلّلات صارمة ====================
 //
 // لا clampInt في الكتابة: قصْرُ القيمة إلى الحدّ يكتب رقماً لم يطلبه أحد
 // ويبلّغ بنجاح. -5 كانت تصير صفراً، و٢٥٠ ألفاً تصير مئة ألف، وtrue تصير ١.
 const bad = (message) => new functions.https.HttpsError("invalid-argument", message);
 const refuse = (message) => new functions.https.HttpsError("failed-precondition", message);
-const notFound = (message) => new functions.https.HttpsError("not-found", message);
+const notFound = (message) => new functions.https.HttpsError("not-found", message, { ownerText: true });
+/**
+ * رفضٌ نصّه من الخادم وحده — عبارةٌ ثابتة وأرقامٌ ومعرّفاتٌ مفحوصة، لا مدخلٌ من
+ * النموذج ولا نصٌّ من الخارج (اسم منتج، وصف، قيمةٌ كتبها م5زن). ملاحظة الخادم
+ * تقتبس للمالك هذا وحده حين تنتهي الرسالة قبل أن يقرأه النموذج، وما سواه سطرٌ عام:
+ * رفضٌ يردّد مدخل النموذج كان يُظهر آيباناً مدسوساً بعنوان «من الخادم».
+ * charged: خُصم من رصيد خدمة الصور ولم تخرج بطاقة — يُذكر للمالك في كل حال.
+ */
+const fixedRefusal = (message, charged = false) => new functions.https.HttpsError("failed-precondition", message, charged ? { ownerText: true, charged: true } : { ownerText: true });
+const fixedBad = (message) => new functions.https.HttpsError("invalid-argument", message, { ownerText: true });
 /** رقمٌ أو نصٌّ رقمي فقط — لا true ولا [50] ولا "" */
 const numeric = (value) => {
     if (typeof value === "number")
@@ -312,7 +332,8 @@ const resolveCategory = async (input) => {
     const { match, names } = await loadCategoryMatch(input);
     if (match)
         return match;
-    throw refuse(`لا يوجد تصنيف "${(0, assistantHelpers_1.cut)(input, 60)}" — المساعد لا ينشئ تصنيفات. ` +
+    // لا يُردَّد مدخل النموذج: النموذج يعرف ما مرّره، ونصٌّ مدسوس فيه كان يصل المالك
+    throw refuse("لا يوجد هذا التصنيف — المساعد لا ينشئ تصنيفات. " +
         `الموجود: ${names.slice(0, 40).join("، ")}`);
 };
 /** تصنيفٌ رقمي؟ — معرّفاً أو اسماً، وبشبكة الأسماء إن لم يُوجد */
@@ -334,11 +355,16 @@ const alreadyDone = async (opId) => {
         return { ok: true, repeated: true, actionId: actions.docs[0].id };
     }
     if (!proposals.empty) {
+        const p = proposals.docs[0].data();
         return {
             ok: true,
             repeated: true,
             proposed: true,
             proposalId: proposals.docs[0].id,
+            // اقتراحٌ مفتوح تُعاد بطاقته كاملة، فنداءٌ أُعيد بعد انقطاع لا يُضيّعها
+            ...(p.status === "open"
+                ? { kind: p.kind, ...(p.view || {}) }
+                : { status: String(p.status || "") }),
         };
     }
     return null;
@@ -412,6 +438,21 @@ const readDoc = async (path, missing) => {
         throw notFound(missing);
     return d;
 };
+/** رمز gRPC لخطأ Firestore (رقمٌ في error.code) — أخطاء HttpsError رموزها نصوص */
+const grpcCode = (error) => {
+    const code = error && typeof error === "object" ? error.code : undefined;
+    return typeof code === "number" ? code : -1;
+};
+/**
+ * كتابةٌ رُفضت يقيناً قبل أن تُطبَّق: معطى غير صالح، غير موجود، صلاحية، حصّة،
+ * شرطٌ مسبق، هوية. ما سواها — مهلة، انقطاع، خطأٌ داخلي، أو بلا رمز — قد تكون وصلت.
+ */
+const definiteWriteFailure = (error) => [3, 5, 7, 8, 9, 16].indexOf(grpcCode(error)) >= 0;
+/**
+ * معرّف البطاقة من opId: كتابتها مرتين لنداءٍ واحد تصطدم (ALREADY_EXISTS) بدل
+ * أن تصنع بطاقتين — وكتابةٌ ضاع ردّها ووصلت بعد أن سُئل عنها لا تُكرَّر.
+ */
+const proposalDocId = (opId) => `p_${(0, crypto_1.createHash)("sha256").update(opId).digest("hex").slice(0, 28)}`;
 const propose = async (ctx, kind, payload, view) => {
     const repeated = await alreadyDone(ctx.opId);
     if (repeated)
@@ -422,17 +463,29 @@ const propose = async (ctx, kind, payload, view) => {
         if (v !== undefined)
             cleanView[k] = v;
     }
-    const ref = await db().collection("assistantProposals").add({
-        uid: ctx.uid,
-        conversationId: ctx.conversationId,
-        opId: ctx.opId,
-        kind,
-        payload,
-        view: cleanView,
-        status: "open",
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        expiresAtMs: Date.now() + PROPOSAL_TTL_MS,
-    });
+    const ref = db().collection("assistantProposals").doc(proposalDocId(ctx.opId));
+    try {
+        await ref.create({
+            uid: ctx.uid,
+            conversationId: ctx.conversationId,
+            opId: ctx.opId,
+            kind,
+            payload,
+            view: cleanView,
+            status: "open",
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            expiresAtMs: Date.now() + ttlOf(kind),
+        });
+    }
+    catch (error) {
+        // كتابةٌ سابقة لهذا النداء نفسه وصلت وضاع ردّها: بطاقتها هي الجواب
+        if (grpcCode(error) === 6) {
+            const landed = await alreadyDone(ctx.opId);
+            if (landed)
+                return landed;
+        }
+        throw error;
+    }
     return {
         ok: true,
         proposed: true,
@@ -440,7 +493,7 @@ const propose = async (ctx, kind, payload, view) => {
         kind,
         ...cleanView,
         serverNote: "لم يُطبَّق شيء. هذا اقتراحٌ يظهر لصاحب المتجر في اللوحة ببطاقة وزرّ " +
-            "«اعتمد» صالحٍ ربع ساعة، وهو وحده يعتمده — لا أداة لك لذلك. قل له ما " +
+            `«اعتمد» صالحٍ ${ttlLabel(kind)}، وهو وحده يعتمده — لا أداة لك لذلك. قل له ما ` +
             "تقترحه ولماذا، ولا تقل إنه تمّ.",
     };
 };
@@ -511,64 +564,546 @@ const setProductVisibility = async (args, ctx) => {
     }, visible ? "إظهار المنتج في المتجر" : "إخفاء المنتج من المتجر", ctx);
 };
 exports.setProductVisibility = setProductVisibility;
+// الفحص على النوع قبل التحويل: Number(null) وNumber("") وNumber(false)
+// كلها صفر، وNumber(true) واحد — فتُلمس صورة لم يطلبها أحد بنجاحٍ كاذب.
+const parseImageIndex = (raw) => typeof raw === "number" && Number.isInteger(raw)
+    ? raw
+    : typeof raw === "string" && /^\d{1,3}$/.test(raw)
+        ? Number(raw)
+        : -1;
 const readImages = async (productId) => {
     const d = await readDoc(`products/${productId}`, "المنتج غير موجود");
     return (Array.isArray(d.images) ? d.images : []).map((v) => String(v));
 };
-/** الترتيب الجديد حُسب من قائمةٍ بعينها — إن تغيّرت فهو ترتيبٌ لصورٍ أخرى */
-const sameImages = (images) => (current) => {
+const IMAGE_REF_RE = /^[0-9a-f]{8}$/;
+/** ترتيب الصور بعد التعديل بمعرّفاتها: الخطوة التالية تُبنى عليه لا على أرقام الفحص */
+const imagesNow = (images) => images.map((u, i) => ({ index: i, ref: (0, assistantImages_1.imageRef)(u) }));
+const orderLine = (images) => images.length
+    ? images
+        .slice(0, 12)
+        .map((u, i) => `${i}=${(0, assistantImages_1.imageRef)(u)}`)
+        .join("، ") + (images.length > 12 ? "…" : "")
+    : "بلا صور";
+/**
+ * الترتيب الجديد حُسب من قائمةٍ بعينها — إن تغيّرت فهو ترتيبٌ لصورٍ أخرى، وأرقامها
+ * تبدّلت: يُعلَّم المنتج، فإعادة المحاولة بالرقم نفسه لا تمرّ.
+ */
+const sameImages = (images, productId, ctx) => (current) => {
     const now = (Array.isArray(current.images) ? current.images : []).map((v) => String(v));
     if (!sameValue(now, images)) {
-        throw refuse("صور المنتج تغيّرت للتوّ — أعد قراءتها ثم أعد المحاولة");
+        ctx.imagesChangedThisTurn.add(productId);
+        throw fixedRefusal("صور المنتج تغيّرت للتوّ — حدّدها بمعرّفها من الفحص (المعرّف لا يتغيّر). " +
+            `الترتيب الآن: ${orderLine(now)}`);
     }
+};
+const parseRef = (raw) => {
+    const ref = String(raw !== null && raw !== void 0 ? raw : "").trim().toLowerCase();
+    if (!IMAGE_REF_RE.test(ref)) {
+        throw fixedBad("معرّف الصورة (ref) غير صالح — انسخه كما أعاده فحص الصور: ٨ خانات");
+    }
+    return ref;
+};
+/** نصٌّ فارغ ليس غياباً: image_ref "" كان يسقط إلى الصورة الرئيسية ويُدفع ثمنها */
+const given = (v) => v !== undefined && v !== null;
+const changedRefusal = (images, plural) => fixedRefusal("صور هذا المنتج تغيّر ترتيبها أو عددها في هذه الرسالة فتبدّلت أرقامها — حدّد " +
+    `${plural ? "الصور بـimage_refs" : "الصورة بـimage_ref"}. الترتيب الآن: ${orderLine(images)}`);
+/**
+ * يحفظ ما فحصه النموذج: صور المنتج كاملةً، ودورة فحص كل رقم. فحصٌ لصورٍ تغيّرت
+ * منذ الفحص السابق يبدأ السجلّ من جديد.
+ */
+const noteInspection = (ctx, product) => {
+    const prev = ctx.inspectedImages.get(product.id);
+    const rounds = prev && sameValue(prev.images, product.images) ? prev.rounds : new Map();
+    for (const i of product.inspected) {
+        if (!rounds.has(i))
+            rounds.set(i, ctx.round);
+    }
+    ctx.inspectedImages.set(product.id, { images: product.images.slice(), rounds });
+};
+exports.noteInspection = noteInspection;
+/**
+ * الرقم وحده يُقبل حين يدلّ على ما رآه النموذج. ترتيب الصور يتغيّر من غير النموذج
+ * أيضاً (مديرٌ آخر، م5زن، زرّ «تراجع» بين رسالتين)، وأرقام رسالةٍ سابقة لا تصل هذه
+ * الرسالة إلا نثراً في كلامه — فرقمٌ لصورةٍ لم تُفحص هنا كان يحذف غيرها أو يدفع
+ * ثمن غيرها.
+ *  • تغيّرت صور المنتج في هذه الرسالة (ترتيبٌ أو حذفٌ أو تراجع)، أو تغيّرت منذ
+ *    فحصها: يُرفض الرقم، ويُعلَّم المنتج فلا تمرّ إعادة المحاولة به.
+ */
+const assertNotChanged = (images, productId, ctx, plural) => {
+    if (ctx.imagesChangedThisTurn.has(productId))
+        throw changedRefusal(images, plural);
+    const seen = ctx.inspectedImages.get(productId);
+    if (seen && !sameValue(seen.images, images)) {
+        ctx.imagesChangedThisTurn.add(productId);
+        throw fixedRefusal("صور هذا المنتج تغيّرت منذ فحصها (تعديلٌ من خارج المحادثة) فتبدّلت أرقامها — حدّد " +
+            `${plural ? "الصور بمعرّفاتها image_refs" : "الصورة بمعرّفها image_ref"} من الفحص؛ ` +
+            `المعرّف لا يتغيّر. الترتيب الآن: ${orderLine(images)}`);
+    }
+};
+/**
+ *  • الحذف والتحسين: كل رقمٍ لصورةٍ فُحصت في دورةٍ سابقة من هذه الرسالة. فحصٌ في
+ *    الدورة نفسها لا يكفي — النموذج اختار أرقامه قبل أن يقرأه — ولا فحصُ صورٍ
+ *    أخرى من المنتج نفسه. وجعل صورةٍ رئيسية لا يحتاجه: أمرٌ صريح من المالك برقمٍ
+ *    يراه، مجانيٌّ ويُتراجع عنه.
+ * والرفض بلا ترتيب الصور: ترتيبٌ مرفق كان يغري بتحويل الرقم إلى معرّف آلياً، وهو
+ * الرقم القديم نفسه بمعرّفٍ جديد.
+ */
+const assertInspected = (productId, ctx, indexes) => {
+    const seen = ctx.inspectedImages.get(productId);
+    const fresh = (i) => {
+        const r = seen ? seen.rounds.get(i) : undefined;
+        return r !== undefined && r < ctx.round;
+    };
+    if (!indexes.every(fresh)) {
+        throw fixedRefusal("رقم الصورة وحده لا يُقبل للحذف ولا للتحسين إلا لصورةٍ فحصتها في خطوةٍ سابقة من " +
+            "هذه الرسالة — افحص صور المنتج (inspect_product_images) ثم حدّدها بمعرّفها image_ref");
+    }
+};
+/**
+ * الصورة المقصودة: بمعرّفها إن أُعطي — يثبت مهما تغيّر الترتيب، والرقم معه يفصل
+ * بين نسختين من رابطٍ مكرّر — وإلا برقمها بشروط assertNotChanged وassertInspected. ولا صورة
+ * افتراضية: «الرئيسية» افتراضاً كانت تدفع ثمن صورةٍ صارت رئيسية بعد ترتيب.
+ */
+const resolveImage = (images, pick, productId, ctx, needsInspect) => {
+    if (given(pick.ref)) {
+        const ref = parseRef(pick.ref);
+        const at = [];
+        images.forEach((u, i) => {
+            if ((0, assistantImages_1.imageRef)(u) === ref)
+                at.push(i);
+        });
+        if (at.length === 0) {
+            throw fixedRefusal(`الصورة ${ref} لم تعد في المنتج — صوره تغيّرت منذ الفحص. الترتيب الآن: ${orderLine(images)}`);
+        }
+        const i = given(pick.index) ? parseImageIndex(pick.index) : -1;
+        return at.indexOf(i) >= 0 ? i : at[0];
+    }
+    if (!given(pick.index)) {
+        throw fixedBad("حدّد الصورة بمعرّفها image_ref من فحص الصور");
+    }
+    const index = parseImageIndex(pick.index);
+    if (index < 0) {
+        throw fixedBad("رقم الصورة مطلوب عدداً صحيحاً يبدأ من صفر — أو حدّدها بـimage_ref من فحص الصور");
+    }
+    assertNotChanged(images, productId, ctx, false);
+    if (index >= images.length) {
+        throw fixedBad(`رقم صورة خارج النطاق — للمنتج ${images.length} صورة تبدأ من الصفر`);
+    }
+    if (needsInspect)
+        assertInspected(productId, ctx, [index]);
+    return index;
 };
 const setMainImage = async (args, ctx) => {
     const productId = (0, assistantHelpers_1.safeId)(args.product_id, "معرّف المنتج");
     const images = await readImages(productId);
-    // الفحص على النوع قبل التحويل: Number(null) وNumber("") وNumber(false)
-    // كلها صفر، وNumber(true) واحد — فتُرفع صورة لم يطلبها أحد بنجاحٍ كاذب.
-    const raw = args.image_index;
-    const index = typeof raw === "number" && Number.isInteger(raw)
-        ? raw
-        : typeof raw === "string" && /^\d{1,3}$/.test(raw)
-            ? Number(raw)
-            : -1;
-    if (index < 0)
-        throw bad("رقم الصورة مطلوب عدداً صحيحاً يبدأ من صفر");
+    const index = resolveImage(images, { ref: args.image_ref, index: args.image_index }, productId, ctx, false);
     if (images.length < 2) {
-        throw refuse("المنتج لا يملك صوراً كافية لإعادة الترتيب");
+        throw fixedRefusal("المنتج لا يملك صوراً كافية لإعادة الترتيب");
     }
-    if (index >= images.length)
-        throw bad("رقم صورة خارج النطاق");
     if (index === 0) {
-        return { ok: true, productId, summary: "الصورة مرتبة أصلاً", changed: [] };
+        return {
+            ok: true,
+            productId,
+            summary: "الصورة مرتبة أصلاً",
+            changed: [],
+            imagesNow: imagesNow(images),
+        };
     }
     const next = images.slice();
     const picked = next.splice(index, 1)[0];
     next.unshift(picked);
-    return applyChange("products", productId, { images: next }, `جعل الصورة رقم ${index + 1} رئيسية`, ctx, sameImages(images));
+    const out = await applyChange("products", productId, { images: next }, `جعل الصورة رقم ${index + 1} رئيسية`, ctx, sameImages(images, productId, ctx));
+    ctx.imagesChangedThisTurn.add(productId);
+    return { ...out, imagesNow: imagesNow(next) };
 };
 exports.setMainImage = setMainImage;
 const removeProductImages = async (args, ctx) => {
     const productId = (0, assistantHelpers_1.safeId)(args.product_id, "معرّف المنتج");
     const images = await readImages(productId);
-    const raw = Array.isArray(args.image_indexes) ? args.image_indexes : [];
+    const refs = Array.isArray(args.image_refs) ? args.image_refs : [];
+    const indexes = Array.isArray(args.image_indexes) ? args.image_indexes : [];
+    // لا يُسقط شيءٌ بصمت: نداءٌ بالطريقتين كان يحذف بالمعرّفات ويتجاهل الأرقام،
+    // ورقمٌ خارج النطاق كان يُتخطّى ويُبلَّغ «حُذفت»
+    if (refs.length > 0 && indexes.length > 0) {
+        throw fixedBad("حدّد الصور بـimage_refs أو بـimage_indexes لا بكليهما");
+    }
+    if (refs.length > 20 || indexes.length > 20) {
+        throw fixedBad("الحدّ عشرون صورة في النداء الواحد");
+    }
     const drop = new Set();
-    for (const v of raw.slice(0, 20)) {
-        const i = numeric(v);
-        if (Number.isInteger(i) && i >= 0 && i < images.length)
+    if (refs.length > 0) {
+        for (const v of refs) {
+            const ref = parseRef(v);
+            // رابطٌ مكرّر في المعرض: يُحذف آخر ظهورٍ لم يُختر بعد، فيبقى الأول في مكانه
+            let at = -1;
+            for (let i = images.length - 1; i >= 0; i--) {
+                if (!drop.has(i) && (0, assistantImages_1.imageRef)(images[i]) === ref) {
+                    at = i;
+                    break;
+                }
+            }
+            if (at < 0) {
+                throw fixedRefusal(`الصورة ${ref} لم تعد في المنتج (أو طُلب حذفها مراتٍ أكثر من ظهورها) — الترتيب الآن: ${orderLine(images)}`);
+            }
+            drop.add(at);
+        }
+    }
+    else if (indexes.length > 0) {
+        assertNotChanged(images, productId, ctx, true);
+        for (const v of indexes) {
+            const i = parseImageIndex(v);
+            if (i < 0 || i >= images.length) {
+                throw fixedBad(`رقمٌ غير صالح في image_indexes — للمنتج ${images.length} صورة تبدأ من الصفر`);
+            }
+            if (drop.has(i))
+                throw fixedBad(`رقم الصورة ${i} مكرّر في الطلب`);
             drop.add(i);
+        }
+        assertInspected(productId, ctx, Array.from(drop));
     }
     if (drop.size === 0)
-        throw bad("لم تُحدَّد صور صالحة للحذف");
+        throw fixedBad("لم تُحدَّد صور للحذف — مرّر image_refs من فحص الصور");
     const next = images.filter((_, i) => !drop.has(i));
     // منتج بلا صور يظهر بالصورة البديلة ويُخفي ما كان — نرفض الإفراغ
     if (next.length === 0) {
-        throw refuse("لا يمكن حذف كل الصور — أضف صورة صالحة أولاً أو اخفِ المنتج");
+        throw fixedRefusal("لا يمكن حذف كل الصور — أضف صورة صالحة أولاً أو اخفِ المنتج");
     }
-    return applyChange("products", productId, { images: next }, `حذف ${drop.size} صورة`, ctx, sameImages(images));
+    // معاينة تحسينٍ مدفوعة لم يُبتّ فيها (لأيّ مدير) لصورةٍ تذهب كل نسخها: اعتمادها
+    // كان سيستبدلها بالمحسّنة، وحذفها يُبطل ما دُفع ويترك بطاقةً لا تُعتمد. معاينة
+    // المفتاح التجريبي لم تُدفع وتحمل علامة مائية فلا تَمنع، وبطاقة مديرٍ آخر لا
+    // يراها هذا المدير ولا يبتّ فيها — فالرفض يقول ذلك بدل أمرٍ لا يُنفَّذ (وطلب
+    // تحسينها لعرضها كان يدفع تحسيناً جديداً ولا يرفع المنع)
+    const now = Date.now();
+    const blocking = (await imageCardsOf(productId)).filter((c) => {
+        const from = String(c.payload.from || "");
+        return (isOpenCard(c, now) &&
+            !c.payload.testKey &&
+            images.indexOf(from) >= 0 &&
+            next.indexOf(from) < 0);
+    });
+    const othersCard = blocking.find((c) => c.p.uid !== ctx.uid);
+    if (othersCard) {
+        throw fixedRefusal(`للصورة ${(0, assistantImages_1.imageRef)(String(othersCard.payload.from))} معاينة تحسينٍ مدفوعة فتحها مديرٌ آخر ` +
+            `ولم يبتّ فيها، مفتوحةٌ حتى ${(0, assistantHelpers_1.riyadhDayKey)(Number(othersCard.p.expiresAtMs))}: هو وحده ` +
+            "يعتمدها أو يلغيها من لوحته، وحذفها يُبطل ما دفعه. لا تطلب تحسين الصورة لعرض " +
+            "بطاقته — من هذا الحساب ذلك تحسينٌ جديد يُخصم");
+    }
+    if (blocking.length > 0) {
+        const own = blocking[0];
+        throw fixedRefusal(`للصورة ${(0, assistantImages_1.imageRef)(String(own.payload.from))} معاينة تحسينٍ مدفوعة لم يُبتّ فيها ` +
+            `(البطاقة ${own.id}): اعتمادها يستبدلها بالنسخة المحسّنة، وحذفها يُبطل ما دُفع. ` +
+            "اطلب تحسين الصورة نفسها (enhance_product_image بمعرّفها) فتُعاد بطاقتها بلا خصم، " +
+            "ويعتمدها صاحب المتجر أو يلغيها قبل الحذف");
+    }
+    // المواضع في الملخص: «حذف صورة» وحده لا يدلّ المالك على أيّها ذهبت
+    const where = [...drop]
+        .sort((a, b) => a - b)
+        .map((i) => i + 1)
+        .join("، ");
+    const out = await applyChange("products", productId, { images: next }, `حذف ${drop.size} صورة (رقم ${where})`, ctx, sameImages(images, productId, ctx));
+    ctx.imagesChangedThisTurn.add(productId);
+    return { ...out, imagesNow: imagesNow(next) };
 };
 exports.removeProductImages = removeProductImages;
+// ==================== تحسين الصورة (خدمة مدفوعة) ====================
+/** أقصر ضلعٍ يستحق التحسين — ما دونه نتيجته مشوّشة وتُدفع */
+const MIN_ENHANCE_EDGE = 200;
+const REUSED_NOTE = "لم يُخصم شيء: لهذه الصورة معاينةٌ مدفوعة من قبل لم يُبتّ فيها، وأُعيد " +
+    "عرض بطاقتها لصاحب المتجر. لا تطلب تحسينها ثانية؛ قل له إن البطاقة " +
+    "أمامه ليعتمدها أو يلغيها.";
+const REDO_NOTE = "لم يُخصم شيء: هذه الصورة حُسّنت من قبل واعتُمدت ثم تُراجع عنها، فعُرضت " +
+    "نسخةٌ من ذلك التحسين ببطاقةٍ جديدة. قل لصاحب المتجر إن البطاقة أمامه " +
+    "ليعتمدها أو يلغيها.";
+const chargedLine = (label) => `خُصمت من رصيد ${label} ولو لم تعتمدها`;
+const REDO_LINE = "دُفع ثمن هذا التحسين من قبل — هذه البطاقة لم تُخصم";
+/**
+ * بطاقة التحسين بالصورة لا بالموضع: الاعتماد يجد الأصل بقيمته ويضع المحسّنة مكانه
+ * أينما صار (وفي كل تكراراته)، فبطاقةٌ تقول «الرئيسية» ثم يقع التحسين في الموضع
+ * الثاني بعد ترتيبٍ كانت تَعِد بغير ما يقع. الموضع سطرٌ يقول أين هي الآن، ويُعاد
+ * حسابه كلما أُعيدت البطاقة.
+ */
+const imageCardView = (name, images, from, to, chargeLine, testKey) => {
+    const at = [];
+    images.forEach((u, i) => {
+        if (u === from)
+            at.push(i);
+    });
+    const where = at.length === 0
+        ? "لم تعد في المنتج — الاعتماد سيُرفض"
+        : at.length > 1
+            ? `مكرّرة الآن في ${at.length} مواضع (${at.map((i) => i + 1).join("، ")})`
+            : at[0] === 0
+                ? "الرئيسية الآن"
+                : `رقم ${at[0] + 1} الآن`;
+    return {
+        title: `تحسين صورة لـ«${name}»`,
+        reason: "خلفية بيضاء ومقاس موحّد — قارن الصورتين قبل الاعتماد",
+        imagePairs: [{ index: at.length ? at[0] : 0, before: from, after: to }],
+        details: [
+            `الصورة ${where}. الاعتماد يضع النسخة المحسّنة مكانها أينما كانت في المعرض` +
+                `${at.length > 1 ? " وفي كل تكراراتها" : ""}، والأصلية تبقى محفوظة للتراجع`,
+            chargeLine,
+            ...(testKey
+                ? ["مفتاح تجريبي: الصورة تحمل علامة مائية — للتجربة فقط، لا تعتمدها في المتجر"]
+                : []),
+        ],
+    };
+};
+/**
+ * بطاقات صور هذا المنتج: استعلامٌ بمساواة واحدة (فهرس الحقل التلقائي) والباقي في
+ * الذاكرة — لا فهرس مركّب.
+ */
+const imageCardsOf = async (productId) => {
+    const snap = await db()
+        .collection("assistantProposals")
+        .where("payload.productId", "==", productId)
+        .limit(300)
+        .get();
+    return snap.docs
+        .map((d) => {
+        const p = d.data();
+        return { id: d.id, p, payload: (p.payload || {}) };
+    })
+        .filter((c) => c.p.kind === "image");
+};
+/** معاينةٌ مفتوحة لم تنتهِ — لأيّ مدير */
+const isOpenCard = (c, now) => c.p.status === "open" && Number(c.p.expiresAtMs) > now;
+/**
+ * معاينة صورةٍ مفتوحة لهذا المدير ولهذه الصورة الأصلية — إلا معاينةً بعلامةٍ مائية
+ * من مفتاحٍ تجريبي بعد أن صار المفتاح حقيقياً.
+ */
+const openCardFor = (cards, uid, from, testKey) => {
+    const now = Date.now();
+    return (cards.find((c) => c.p.uid === uid &&
+        isOpenCard(c, now) &&
+        c.payload.from === from &&
+        (!c.payload.testKey || testKey)) || null);
+};
+/** البطاقة المفتوحة تُعاد بموضع الصورة الآن — لا بموضعها يوم المعاينة */
+const reusedCard = (c, name, images, label) => ({
+    ok: true,
+    proposed: true,
+    reused: true,
+    proposalId: c.id,
+    kind: "image",
+    ...imageCardView(name, images, String(c.payload.from), String(c.payload.to), c.payload.redoOf ? REDO_LINE : chargedLine(String(c.payload.label || label)), Boolean(c.payload.testKey)),
+    serverNote: c.payload.redoOf ? REDO_NOTE : REUSED_NOTE,
+});
+/**
+ * تحسينٌ لهذه الصورة دفعه هذا المدير واعتمده ثم تراجع عنه: ملفه ما زال في
+ * التخزين، فطلبه ثانيةً نسخةٌ مجانية لا نداءٌ مدفوع.
+ *
+ * provider: الخدمة التي يُدفع لها الآن إن أمكن تحسينٌ مدفوع (مفتاح وسقف)، وإلا
+ * null. تحسينٌ من خدمةٍ أخرى لا يُعاد عندها: المالك الذي بدّل الخدمة يريد نتيجتها
+ * هي، وإعادة القديمة بلا نهاية كانت تمنعه من شرائها أبداً. والخدمة نفسها تُعيد
+ * الصورة نفسها، فنسختها هي الجواب. وبلا تحسينٍ مدفوع ممكن تُعاد أيّاً كانت —
+ * المجاني لا يُحجب.
+ */
+const undoneEditFor = async (cards, uid, from, testKey, images, provider) => {
+    const candidates = cards
+        .filter((c) => {
+        const result = (c.p.result || {});
+        return (c.p.uid === uid &&
+            c.p.status === "applied" &&
+            c.payload.from === from &&
+            (!c.payload.testKey || testKey) &&
+            (provider === null || String(c.payload.label || "") === provider) &&
+            images.indexOf(String(c.payload.to)) < 0 &&
+            /^[A-Za-z0-9_-]{1,128}$/.test(String(result.actionId || "")));
+    })
+        .sort((a, b) => Number(b.p.expiresAtMs) - Number(a.p.expiresAtMs))
+        .slice(0, 3);
+    for (const c of candidates) {
+        const actionId = String((c.p.result || {}).actionId);
+        const action = (await db().doc(`assistantActions/${actionId}`).get()).data();
+        if (action && action.undone === true)
+            return c;
+    }
+    return null;
+};
+/**
+ * نسخة التحسين السابق ببطاقةٍ جديدة وملفٍّ جديد: إلغاؤها يحذف النسخة وحدها.
+ * null إن لم يعد ملفه موجوداً (رُفضت معاينته أو انتهت).
+ */
+const redoImageEdit = async (ctx, name, productId, images, from, undone) => {
+    let copy;
+    try {
+        copy = await (0, assistantImages_1.copyAssistantImage)(productId, undone.payload.path);
+    }
+    catch (error) {
+        throw fixedRefusal("تعذّر نسخ التحسين السابق في التخزين — حاول بعد قليل (لم يُخصم شيء)");
+    }
+    if (!copy)
+        return null;
+    const payload = {
+        productId,
+        index: images.indexOf(from),
+        from,
+        to: copy.url,
+        path: copy.path,
+        testKey: Boolean(undone.payload.testKey),
+        // خدمة الأصل لا الخدمة الحالية: النسخة تُعاد لاحقاً عند خدمتها هي وحدها
+        label: String(undone.payload.label || ""),
+        redoOf: undone.id,
+    };
+    try {
+        const card = await propose(ctx, "image", payload, imageCardView(name, images, from, copy.url, REDO_LINE, payload.testKey));
+        return { ...card, reused: true, serverNote: REDO_NOTE };
+    }
+    catch (error) {
+        if (definiteWriteFailure(error))
+            await (0, assistantImages_1.deleteAssistantImage)(copy.path);
+        throw fixedRefusal("تعذّر حفظ بطاقة الاعتماد — اطلبه في رسالة تالية (لم يُخصم شيء)");
+    }
+};
+/**
+ * صورة المنتج على خلفية بيضاء مربعة عبر خدمة الصور، ثم اقتراح ببطاقة قبل/بعد.
+ * الخدمة تُخصم عند المعاينة لا عند الاعتماد — فلكل رسالة حدّ، وللمتجر كله سقف
+ * يومي، والصورة التي حسّنها المساعد لا تُحسَّن مرة ثانية، ومعاينةٌ مفتوحة للصورة
+ * نفسها تُعاد بلا خصم، وتحسينٌ اعتُمد ثم تُراجع عنه يُعرض نسخةً بلا خصم.
+ */
+const enhanceProductImage = async (args, ctx) => {
+    const productId = (0, assistantHelpers_1.safeId)(args.product_id, "معرّف المنتج");
+    const repeated = await alreadyDone(ctx.opId);
+    if (repeated)
+        return repeated;
+    const product = await readDoc(`products/${productId}`, "المنتج غير موجود");
+    const images = (Array.isArray(product.images) ? product.images : []).map((v) => String(v));
+    const index = resolveImage(images, { ref: args.image_ref, index: args.image_index }, productId, ctx, true);
+    const from = images[index];
+    if ((0, assistantImages_1.isAssistantImageUrl)(from)) {
+        throw fixedRefusal("هذه الصورة حسّنها المساعد من قبل — تحسينها ثانيةً يُدفع بلا فائدة");
+    }
+    // ما يُعاد بلا خصم يسبق فحص المفتاح والسقف — إعادته لا تكلّف شيئاً، وبعد إعادة
+    // تحميل اللوحة هي الطريق الوحيد إلى بطاقةٍ دُفع ثمنها: معاينةٌ مفتوحة لهذه الصورة،
+    // أو تحسينٌ اعتُمد ثم تُراجع عنه (نسخة ملفه)
+    const settings = await (0, assistantImages_1.loadImageSettings)();
+    const testKey = Boolean(settings.apiKey) && (0, assistantImages_1.isTestCredential)(settings.provider, settings.apiKey);
+    const label = assistantImages_1.PROVIDER_LABELS[settings.provider];
+    const name = nameOf(product);
+    const cards = await imageCardsOf(productId);
+    const open = openCardFor(cards, ctx.uid, from, testKey);
+    if (open)
+        return reusedCard(open, name, images, label);
+    const paidPossible = Boolean(settings.apiKey) && settings.dailyCap > 0;
+    const undone = await undoneEditFor(cards, ctx.uid, from, testKey, images, paidPossible ? label : null);
+    // المفتاح بالرابط لا بالرقم: الترتيب يتغيّر في الرسالة، والمعرض يكرّر صورته
+    const key = `${productId}:${from}`;
+    const paidChecks = () => {
+        if (!settings.apiKey) {
+            throw fixedRefusal("تحسين الصور غير مفعّل: يُضاف مفتاح خدمة الصور (Pixian أو Photoroom) من الإعدادات ← الذكاء الاصطناعي");
+        }
+        if (settings.dailyCap === 0) {
+            throw fixedRefusal("تحسين الصور موقوف: سقفه اليومي صفر في الإعدادات ← الذكاء الاصطناعي");
+        }
+        if (ctx.imagesThisTurn.has(key)) {
+            throw fixedRefusal("طُلب تحسين هذه الصورة في هذه الرسالة من قبل — لا يُعاد في الرسالة نفسها");
+        }
+        if (ctx.imagesThisTurn.size >= assistantImages_1.ENHANCE_PER_MESSAGE) {
+            throw fixedRefusal(`حدّ تحسين الصور ${assistantImages_1.ENHANCE_PER_MESSAGE} في الرسالة الواحدة — اطلب الباقي في رسالة تالية`);
+        }
+        // التحسين يُدفع ولا يُستردّ: لا يبدأ إلا إن اتّسع ما بقي من وقت الرسالة لأسوئه
+        if (timeLeft(ctx) < assistantImages_1.ENHANCE_WORST_MS) {
+            throw fixedRefusal("لا يتسع وقت هذه الرسالة لتحسين صورة — اطلبه في رسالة جديدة (لم يُخصم شيء)");
+        }
+    };
+    if (!undone) {
+        paidChecks();
+    }
+    else if (timeLeft(ctx) < assistantImages_1.REDO_WORST_MS) {
+        throw fixedRefusal("لا يتسع وقت هذه الرسالة لعرض التحسين السابق — اطلبه في رسالة جديدة (لم يُخصم شيء)");
+    }
+    // قفلٌ على هذه الصورة طوال تحسينها، يمتدّ إلى ما بعد آخر وقتٍ يعيشه هذا الطلب،
+    // وتحته يُعاد البحث: طلبٌ متداخل إما يجد القفل فيُرفض بلا خصم، وإما يأتي بعد
+    // فكّه فيجد البطاقة التي كُتبت قبله
+    const claim = await (0, assistantImages_1.claimImageEdit)(ctx.uid, productId, from, ctx.deadlineAt);
+    if (!claim) {
+        throw fixedRefusal("هذه الصورة تُحسَّن الآن في طلبٍ آخر — انتظر بضع دقائق ثم اسأل عنها (لم يُخصم شيء)");
+    }
+    try {
+        const again = openCardFor(await imageCardsOf(productId), ctx.uid, from, testKey);
+        if (again)
+            return reusedCard(again, name, images, label);
+        if (undone) {
+            const card = await redoImageEdit(ctx, name, productId, images, from, undone);
+            if (card)
+                return card;
+            // ملف التحسين السابق لم يعد موجوداً: تحسينٌ مدفوع عادي بحرسه كله
+            paidChecks();
+        }
+        let source;
+        try {
+            source = await (0, assistantImages_1.fetchImage)(from);
+            const info = await (0, assistantImages_1.imageInfo)(source);
+            if (Math.min(info.width, info.height) < MIN_ENHANCE_EDGE) {
+                throw new assistantImages_1.ImageLoadError(`الصورة صغيرة جداً (${info.width}×${info.height}) — تحسينها لن يفيد`);
+            }
+        }
+        catch (error) {
+            // سببٌ ثابت لا رسالة المكتبة: رسالتها تحمل الرابط، وهو نصٌّ من الخارج
+            throw fixedRefusal(`تعذّر تجهيز الصورة: ${error instanceof assistantImages_1.ImageLoadError ? error.message : "تعذّر تحميلها"} (لم يُخصم شيء)`);
+        }
+        // تُحسب المحاولة قبل النداء: فشلٌ بعد الخصم لا يُعاد في الرسالة نفسها
+        ctx.imagesThisTurn.add(key);
+        const release = await (0, assistantImages_1.reserveImageEdit)(ctx.uid, settings.dailyCap);
+        // قبل الخصم مباشرة: طلبٌ تعطّل حتى انقضى قفله وأخذه غيره لا يدفع
+        let held = false;
+        try {
+            held = await (0, assistantImages_1.imageClaimHeld)(ctx.uid, productId, from, claim);
+        }
+        catch (error) {
+            held = false;
+        }
+        if (!held) {
+            await release();
+            throw fixedRefusal("تعطّل هذا الطلب حتى انقضى قفل الصورة — لم يُخصم شيء، اسأل عنها بعد قليل");
+        }
+        let edited;
+        try {
+            edited = await (0, assistantImages_1.enhanceWithProvider)(source, settings);
+        }
+        catch (error) {
+            // يُعاد الحجز حين لم تخصم الخدمة يقيناً فقط؛ وما سواه بعد الإرسال يُحسب مخصوماً
+            if (error instanceof assistantImages_1.ImageServiceError) {
+                if (!error.charged)
+                    await release();
+                throw fixedRefusal(error.message, error.charged);
+            }
+            throw fixedRefusal(`فشلٌ غير متوقع بعد إرسال الصورة إلى ${label} — قد تكون خصمت، وحُسبت من سقف اليوم`, true);
+        }
+        let stored;
+        try {
+            stored = await (0, assistantImages_1.uploadProductImage)(productId, edited.bytes, edited.contentType, edited.ext);
+        }
+        catch (error) {
+            throw fixedRefusal(`${label} أنجزت التحسين وخُصم، لكن حفظ الصورة في المتجر تعذّر — اطلبه في رسالة تالية`, true);
+        }
+        const payload = { productId, index, from, to: stored.url, path: stored.path, testKey, label };
+        const view = imageCardView(name, images, from, stored.url, chargedLine(label), testKey);
+        // البطاقة بمعرّفٍ ثابت من opId (propose): إعادة كتابتها لا تصنع بطاقةً
+        // ثانية، وكتابةٌ وصلت وضاع ردّها تعود هي نفسها. والملف لا يُحذف إلا إن
+        // رُفضت الكتابة يقيناً من أول محاولة: بعد خطأٍ ملتبس قد تكون بطاقةٌ وصلت
+        // وتشير إليه، وحذفه يترك المالك يعتمد صورةً لا وجود لها.
+        let ambiguous = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                return await propose(ctx, "image", payload, view);
+            }
+            catch (error) {
+                if (definiteWriteFailure(error))
+                    break;
+                ambiguous = true;
+            }
+        }
+        if (!ambiguous)
+            await (0, assistantImages_1.deleteAssistantImage)(stored.path);
+        throw fixedRefusal(`${label} أنجزت التحسين وخُصم، لكن حفظ بطاقة الاعتماد تعذّر — اطلبه في رسالة تالية`, true);
+    }
+    finally {
+        await (0, assistantImages_1.releaseImageClaim)(ctx.uid, productId, from, claim);
+    }
+};
+exports.enhanceProductImage = enhanceProductImage;
 // ==================== السعر والمخزون ====================
 const setProductPrice = async (args, ctx) => {
     const productId = (0, assistantHelpers_1.safeId)(args.product_id, "معرّف المنتج");
@@ -1075,7 +1610,9 @@ const shown = (field, v) => field === "status" && typeof v === "string"
 /** الحقول التي تغيّرت بعد التعديل، بأرقامها — لا يُمحى ما جاء بعده بصمت */
 const changedSince = (fields, cur, after) => fields
     .filter((f) => !sameValue(cur[f], after[f]))
-    .map((f) => `«${FIELD_LABELS[f] || f}» تغيّر بعد التعديل (كان ${shown(f, after[f])} والآن ${shown(f, cur[f])})`);
+    .map((f) => f === "images"
+    ? "«الصور» تغيّرت بعد التعديل (أُضيفت أو حُذفت أو رُتّبت)"
+    : `«${FIELD_LABELS[f] || f}» تغيّر بعد التعديل (كان ${shown(f, after[f])} والآن ${shown(f, cur[f])})`);
 /** القيم السابقة؛ حقلٌ لم يكن موجوداً يُحذف */
 const restoreOf = (fields, before) => {
     const restore = {};
@@ -1085,8 +1622,36 @@ const restoreOf = (fields, before) => {
     }
     return restore;
 };
+/** الصور سطرٌ يُقرأ: كم صورة الآن وبعد التراجع، وكم موضعاً يعود كما كان */
+const imagesLine = (cur, before) => {
+    const a = Array.isArray(cur) ? cur.map((v) => String(v)) : [];
+    const b = Array.isArray(before) ? before.map((v) => String(v)) : [];
+    let moved = 0;
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+        if (a[i] !== b[i])
+            moved++;
+    }
+    return `الصور: ${a.length} ← ${b.length} صورة، ويعود ${moved} موضعاً كما كان`;
+};
 /** ما سيكتبه التراجع، سطراً لكل حقل: الحاضر ← السابق */
-const restoreLines = (before, cur) => Object.keys(before).map((f) => `${FIELD_LABELS[f] || f}: ${shown(f, cur[f])} ← ${shown(f, before[f])}`);
+const restoreLines = (before, cur) => Object.keys(before).map((f) => f === "images"
+    ? imagesLine(cur[f], before[f])
+    : `${FIELD_LABELS[f] || f}: ${shown(f, cur[f])} ← ${shown(f, before[f])}`);
+/** تراجعٌ يبدّل صوراً في مواضعها: الحاضرة ← المستعادة، تُرى في البطاقة */
+const imageUndoPairs = (before, cur) => {
+    if (!Array.isArray(before.images) || !Array.isArray(cur.images))
+        return [];
+    const now = cur.images.map((v) => String(v));
+    const back = before.images.map((v) => String(v));
+    if (now.length !== back.length)
+        return [];
+    const pairs = [];
+    for (let i = 0; i < now.length && pairs.length < 4; i++) {
+        if (now[i] !== back[i])
+            pairs.push({ index: i, before: now[i], after: back[i] });
+    }
+    return pairs;
+};
 /**
  * سبب رفض التراجع عن تعديل مستندٍ واحد، أو null. يستعمله التنفيذ وأداة
  * النموذج معاً: بطاقة «اعتمد» لتراجعٍ سيُرفض حتماً لا تُعرض أصلاً، والنموذج
@@ -1412,11 +1977,22 @@ const undoChange = async (args, ctx) => {
                 : title,
             reason: reasons.join(" "),
             details: restoreLines(before, cur),
+            imagePairs: imageUndoPairs(before, cur).length
+                ? imageUndoPairs(before, cur)
+                : undefined,
         });
     }
     const out = await (0, exports.runUndo)(actionId, ctx.uid);
     if (touchesPrice)
         ctx.pricedThisTurn.add(docId);
+    // ترتيب الصور رجع إلى ما كان: أرقامها في هذه الرسالة لم تعد أرقام الفحص، والترتيب
+    // المستعاد يعود بمعرّفاته كبقية أدوات الصور
+    if (!isOrder && before.images !== undefined) {
+        ctx.imagesChangedThisTurn.add(docId);
+        if (Array.isArray(before.images) && out.alreadyUndone !== true) {
+            return { ...out, imagesNow: imagesNow(before.images.map((v) => String(v))) };
+        }
+    }
     return out;
 };
 exports.undoChange = undoChange;
@@ -1576,16 +2152,54 @@ const PREPARE = {
             return { ok: true, actionId, changed: targets.length, stale, summary };
         };
     },
+    image: async (tx, payload, ctx) => {
+        const ref = db().doc(`products/${(0, assistantHelpers_1.safeId)(payload.productId, "معرّف المنتج")}`);
+        const cur = (await tx.get(ref)).data();
+        if (!cur)
+            throw notFound("المنتج غير موجود");
+        const images = (Array.isArray(cur.images) ? cur.images : []).map((v) => String(v));
+        const from = String(payload.from || "");
+        const to = String(payload.to || "");
+        if (!(0, assistantImages_1.isAssistantImageUrl)(to))
+            throw refuse("رابط الصورة المحسّنة غير معروف");
+        // المعاينة لصورةٍ بعينها لا لموضع: الاعتماد يجدها بقيمتها أينما صارت بعد ترتيبٍ
+        // أو حذفٍ لغيرها، ويستبدل كل تكراراتها — رابطٌ مكرّر هو الصورة نفسها، ودفعةٌ
+        // واحدة لصورةٍ واحدة (نسخةٌ واحدة محسّنة كانت تترك الأصل يُعرض بجانبها)
+        const at = [];
+        images.forEach((u, i) => {
+            if (from && u === from)
+                at.push(i);
+        });
+        if (at.length === 0) {
+            throw refuse("الصورة الأصلية لم تعد في المنتج — لا يُعتمد التحسين. إن حُذفت بالخطأ فتراجع عن حذفها ثم اعتمد البطاقة");
+        }
+        if (images.indexOf(to) >= 0)
+            throw refuse("الصورة المحسّنة في المنتج أصلاً");
+        const next = images.map((u) => (u === from ? to : u));
+        const where = at.length === 1 ? `رقم ${at[0] + 1}` : `في المواضع ${at.map((i) => i + 1).join("، ")}`;
+        // الملخص يعود إلى المحادثة ملاحظةً من المالك: لا اسم منتج فيه — الاسم نصٌّ من
+        // الخارج. والمعرّف الجديد في ملاحظة الاعتماد لا في الملخص: التراجع ينسخ الملخص
+        // («تم التراجع عن: …») فكان يقدّم معرّفاً زال على أنه الحالي
+        const commit = singleCommit(tx, ref, cur, { images: next }, ctx, "products", `تحسين الصورة ${where} للمنتج ${ref.id} (باعتماد المالك)`);
+        return () => ({
+            ...commit(),
+            serverNote: `المحسّنة صورةٌ جديدة معرّفها ${(0, assistantImages_1.imageRef)(to)} — حدّدها به لا بمعرّف الأصلية`,
+        });
+    },
     undo: async (tx, payload, ctx) => prepareUndo(tx, (0, assistantHelpers_1.safeId)(payload.actionId, "معرّف الأثر"), ctx.uid, Array.isArray(payload.docIds) ? payload.docIds.map((v) => String(v)) : undefined),
 };
 /**
  * assistantApprove: المالك يضغط «اعتمد» أو «ألغِ» في بطاقة الاقتراح.
- * الاقتراح لصاحبه وحده، مرّةً واحدة، وخلال ربع ساعة.
+ * الاقتراح لصاحبه وحده، مرّةً واحدة، وخلال ربع ساعة (ومعاينة الصورة المدفوعة
+ * سبعة أيام).
  */
 const decideProposal = async (proposalId, uid, approve) => {
     const id = (0, assistantHelpers_1.safeId)(proposalId, "معرّف الاقتراح");
     const ref = db().doc(`assistantProposals/${id}`);
-    return db().runTransaction(async (tx) => {
+    // معاينة صورةٍ لم تُعتمد تُحذف من التخزين بعد المعاملة: جسمها قد يُعاد
+    const orphan = {};
+    const out = await db().runTransaction(async (tx) => {
+        orphan.path = undefined;
         const p = (await tx.get(ref)).data();
         if (!p)
             throw notFound("الاقتراح غير موجود");
@@ -1613,14 +2227,18 @@ const decideProposal = async (proposalId, uid, approve) => {
                 status: "rejected",
                 decidedAt: admin.firestore.FieldValue.serverTimestamp(),
             });
+            if (p.kind === "image")
+                orphan.path = (p.payload || {}).path;
             return { ok: true, status: "rejected", summary: "أُلغي الاقتراح" };
         }
         if (Number(p.expiresAtMs) < Date.now()) {
             tx.update(ref, { status: "expired" });
+            if (p.kind === "image")
+                orphan.path = (p.payload || {}).path;
             return {
                 ok: false,
                 status: "expired",
-                summary: "انتهت صلاحية الاقتراح (ربع ساعة) — اطلبه من المساعد من جديد",
+                summary: `انتهت صلاحية الاقتراح (${ttlLabel(p.kind)}) — اطلبه من المساعد من جديد`,
             };
         }
         const prepare = PREPARE[String(p.kind)];
@@ -1640,6 +2258,9 @@ const decideProposal = async (proposalId, uid, approve) => {
         });
         return { ...result, status: "applied" };
     });
+    if (orphan.path)
+        await (0, assistantImages_1.deleteAssistantImage)(orphan.path);
+    return out;
 };
 exports.decideProposal = decideProposal;
 // ==================== سجلّ التعديلات ====================
