@@ -537,7 +537,7 @@ const loadSettings = async () => {
     const d = (snap.data() || {});
     const key = String(d.anthropicApiKey || process.env.ANTHROPIC_API_KEY || "");
     if (!key) {
-        throw new functions.https.HttpsError("failed-precondition", "مفتاح Anthropic غير مُعد. أضفه في الإعدادات ← الترجمة الذكية.");
+        throw new functions.https.HttpsError("failed-precondition", "مفتاح Anthropic غير مُعد. أضفه في الإعدادات ← الذكاء الاصطناعي.");
     }
     const effortRaw = String(d.assistantEffort || DEFAULT_EFFORT);
     const effort = effortRaw === "medium" || effortRaw === "high" ? effortRaw : "low";

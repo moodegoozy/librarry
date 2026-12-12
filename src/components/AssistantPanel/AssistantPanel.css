@@ -470,6 +470,44 @@
   line-height: 1.7;
 }
 
+.assistant-error-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+/* المفتاح غير مُعد: تنبيه في البداية، ورابط إلى تبويب «الذكاء الاصطناعي» */
+.assistant-key-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  border-radius: 11px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  font-size: 0.8rem;
+  line-height: 1.7;
+}
+
+.assistant-key-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  color: #1e3a8a;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.assistant-key-link:hover {
+  color: #ea580c;
+}
+
 .assistant-input {
   display: flex;
   align-items: flex-end;

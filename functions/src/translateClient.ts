@@ -23,7 +23,7 @@ async function getApiKey(): Promise<string> {
 
   if (!key) {
     throw new Error(
-      "مفتاح Anthropic غير مُعد. أضفه في لوحة التحكم → الإعدادات → الترجمة الذكية."
+      "مفتاح Anthropic غير مُعد. أضفه في لوحة التحكم → الإعدادات → الذكاء الاصطناعي."
     );
   }
 

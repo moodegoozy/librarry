@@ -587,7 +587,7 @@ const loadSettings = async (): Promise<AssistantSettings> => {
   if (!key) {
     throw new functions.https.HttpsError(
       "failed-precondition",
-      "مفتاح Anthropic غير مُعد. أضفه في الإعدادات ← الترجمة الذكية.",
+      "مفتاح Anthropic غير مُعد. أضفه في الإعدادات ← الذكاء الاصطناعي.",
     );
   }
 

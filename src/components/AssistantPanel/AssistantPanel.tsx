@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertCircle,
+  KeyRound,
   Loader2,
   Send,
   Settings2,
@@ -72,6 +74,13 @@ const errorText = (e: unknown, fallback: string): string =>
   e && typeof e === "object" && "message" in e
     ? String((e as { message: unknown }).message)
     : fallback;
+
+/** مفتاح Anthropic يُضاف من تبويب «الذكاء الاصطناعي» في الإعدادات */
+const AI_SETTINGS_PATH = "/dashboard/settings?tab=ai";
+
+/** خطأ «المفتاح غير مُعد» من الخادم — يطابق نصّه القديم والجديد */
+const isKeyError = (message: string): boolean =>
+  message.indexOf("مفتاح Anthropic") >= 0;
 
 const SUGGESTIONS = [
   "وش مشاكل المتجر الآن؟",
@@ -507,6 +516,18 @@ const AssistantPanel = () => {
     );
   }
 
+  // يغلق اللوحة: صفحة الإعدادات تُفتح تحتها، وحقل المفتاح قد يقع خلفها
+  const keyLink = (
+    <Link
+      to={AI_SETTINGS_PATH}
+      className="assistant-key-link"
+      onClick={() => setOpen(false)}
+    >
+      <KeyRound size={14} />
+      أضف مفتاح Anthropic من الإعدادات
+    </Link>
+  );
+
   return (
     <div className="assistant-panel" role="dialog" aria-label="مساعد المتجر">
       <div className="assistant-head">
@@ -575,12 +596,19 @@ const AssistantPanel = () => {
             {Math.round(settings.today.remainingTokens / 1000)} ألف رمز
             {!settings.hasApiKey && " — المفتاح غير مُعد بعد"}
           </div>
+          {!settings.hasApiKey && keyLink}
         </div>
       )}
 
       <div className="assistant-body">
         {bubbles.length === 0 && (
           <div className="assistant-empty">
+            {settings && !settings.hasApiKey && (
+              <div className="assistant-key-notice">
+                <span>المساعد لا يعمل قبل إضافة مفتاح Anthropic.</span>
+                {keyLink}
+              </div>
+            )}
             <p>
               اسألني عن أرقام متجرك، أو كلّفني بعمل: سعر أو مخزون، أسماء
               المنتجات وصورها، منتج جديد، حالة طلب، أو تعديل جماعي — وما كان
@@ -657,7 +685,10 @@ const AssistantPanel = () => {
         {error && (
           <div className="assistant-error">
             <AlertCircle size={15} />
-            <span>{error}</span>
+            <div className="assistant-error-body">
+              <span>{error}</span>
+              {isKeyError(error) && keyLink}
+            </div>
           </div>
         )}
 

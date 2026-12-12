@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Store,
   Bell,
@@ -10,6 +11,7 @@ import {
   Clock,
   Mail,
   Languages,
+  Sparkles,
 } from "lucide-react";
 import { useStore } from "../../store/useStore";
 import { getSettings, updateSettings } from "../../services/firestore";
@@ -55,10 +57,27 @@ import { auth } from "../../config/firebase";
 import type { StoreSettings } from "../../services/firestore";
 import "./Settings.css";
 
+// التبويب يُقرأ من الرابط (?tab=ai): زرّ «أضف المفتاح» في المساعد يفتحه مباشرة
+const SETTINGS_TABS = [
+  { id: "store", label: "المتجر", icon: Store },
+  { id: "shipping", label: "الشحن", icon: Truck },
+  { id: "notifications", label: "الإشعارات", icon: Bell },
+  { id: "payment", label: "الدفع", icon: CreditCard },
+  { id: "ai", label: "الذكاء الاصطناعي", icon: Sparkles },
+  { id: "email", label: "البريد الإلكتروني", icon: Mail },
+  { id: "security", label: "الأمان", icon: Shield },
+];
+
 const Settings: React.FC = () => {
   const { user } = useStore();
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState("store");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab") || "";
+  const activeTab = SETTINGS_TABS.some((t) => t.id === tabParam)
+    ? tabParam
+    : "store";
+  const setActiveTab = (id: string) =>
+    setSearchParams(id === "store" ? {} : { tab: id }, { replace: true });
 
   const [storeSettings, setStoreSettings] = useState({
     storeName: "جبوري للإلكترونيات",
@@ -456,7 +475,7 @@ const Settings: React.FC = () => {
       await refreshAiSettings();
       // قسم المساعد يقرأ «هل المفتاح موجود» من نداء آخر — يُحدَّث معه
       await reloadAssistant();
-      alert("تم حفظ مفتاح الترجمة بنجاح");
+      alert("تم حفظ مفتاح Anthropic — تعمل به الترجمة والمساعد");
     } catch (error: any) {
       alert(`فشل الحفظ: ${error.message || "خطأ غير معروف"}`);
     } finally {
@@ -738,15 +757,6 @@ const Settings: React.FC = () => {
     ? new Date(auth.currentUser.metadata.lastSignInTime).toLocaleString("ar-SA")
     : "غير متوفر";
 
-  const tabs = [
-    { id: "store", label: "المتجر", icon: Store },
-    { id: "shipping", label: "الشحن", icon: Truck },
-    { id: "notifications", label: "الإشعارات", icon: Bell },
-    { id: "payment", label: "الدفع", icon: CreditCard },
-    { id: "email", label: "البريد الإلكتروني", icon: Mail },
-    { id: "security", label: "الأمان", icon: Shield },
-  ];
-
   return (
     <div className="settings-page">
       {/* Page Header */}
@@ -769,7 +779,7 @@ const Settings: React.FC = () => {
       <div className="settings-layout">
         {/* Tabs */}
         <div className="settings-tabs">
-          {tabs.map((tab) => (
+          {SETTINGS_TABS.map((tab) => (
             <button
               key={tab.id}
               className={`tab-btn ${activeTab === tab.id ? "active" : ""}`}
@@ -1606,6 +1616,22 @@ const Settings: React.FC = () => {
                     </p>
                   )}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* الذكاء الاصطناعي: مفتاح Anthropic واحد للترجمة والمساعد */}
+          {activeTab === "ai" && (
+            <div className="settings-card">
+              <div className="card-header">
+                <Sparkles size={22} />
+                <h2>الذكاء الاصطناعي</h2>
+              </div>
+              <div className="settings-form">
+                <p className="settings-description">
+                  مفتاح Anthropic واحد يشغّل الترجمة الذكية للمنتجات ومساعد
+                  لوحة التحكم معاً.
+                </p>
 
                 {/* الترجمة الذكية */}
                 <div className="tabby-settings">
@@ -1717,7 +1743,7 @@ const Settings: React.FC = () => {
                 {/* مساعد لوحة التحكم */}
                 <div className="tabby-settings">
                   <h3>
-                    <Languages size={18} />
+                    <Sparkles size={18} />
                     مساعد لوحة التحكم
                   </h3>
                   <p className="settings-hint">

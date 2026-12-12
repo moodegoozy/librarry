@@ -58,7 +58,7 @@ async function getApiKey() {
     const snap = await admin.firestore().doc(SETTINGS_DOC).get();
     const key = ((_a = snap.data()) === null || _a === void 0 ? void 0 : _a.anthropicApiKey) || process.env.ANTHROPIC_API_KEY;
     if (!key) {
-        throw new Error("مفتاح Anthropic غير مُعد. أضفه في لوحة التحكم → الإعدادات → الترجمة الذكية.");
+        throw new Error("مفتاح Anthropic غير مُعد. أضفه في لوحة التحكم → الإعدادات → الذكاء الاصطناعي.");
     }
     return key;
 }
