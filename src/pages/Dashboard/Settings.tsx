@@ -407,10 +407,16 @@ const Settings: React.FC = () => {
       // حفظٌ سابق للموديل يصل أولاً، ثم يُقفل الموديل الظاهر في الشاشة نفسه — بلا
       // model كان الخادم يقفل ما في الإعدادات ساعتها، ولو غيّره مشرفٌ آخر للتوّ
       await assistantSaveChain.current;
+      // بعد انتظار السلسلة: الموديل الذي أكّده الخادم، لا ما كان على الشاشة ساعة النقر
+      // (حفظٌ فشل قبله يُرجع الشاشة، والقفل كان يقع على الموديل الذي فشل)
+      const lockModel =
+        typeof assistantConfirmed.current.model === "string"
+          ? assistantConfirmed.current.model
+          : assistantCfg.model;
       const res = await saveAssistantSettings(
         action === "set"
           ? {
-            model: assistantCfg.model,
+            model: lockModel,
             modelLock: { action, password: newLockPw },
           }
           : { modelLock: { action, current: lockPw } }
@@ -422,6 +428,10 @@ const Settings: React.FC = () => {
       setLockMsg(res.message);
     } catch (error) {
       setLockMsg(error instanceof Error ? error.message : "تعذّر حفظ القفل");
+      // قفلٌ وُضع أو أُزيل من مكانٍ آخر: تُقرأ الحال فيظهر الحقل الصحيح
+      if ((error as { code?: string } | null)?.code === "functions/permission-denied") {
+        void reloadAssistant();
+      }
     } finally {
       setLockBusy(false);
     }
@@ -501,7 +511,11 @@ const Settings: React.FC = () => {
         error instanceof Error ? error.message : "تعذّر حفظ إعدادات المساعد";
       if (!opts.quiet) setAssistantMsg(message);
       // قُفل الموديل من مكانٍ آخر بعد تحميل الصفحة: يُعاد التحميل فيظهر حقل كلمة السر
-      if ((error as { code?: string } | null)?.code === "functions/permission-denied") {
+      // وحده دون حفظٍ آخر في الطريق: التحميل يستبدل الإعدادات كلها فيمحو ما ينتظر
+      if (
+        (error as { code?: string } | null)?.code === "functions/permission-denied" &&
+        assistantInFlight.current <= 1
+      ) {
         void reloadAssistant();
       }
       return { ok: false, message };

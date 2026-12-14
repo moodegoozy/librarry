@@ -111,6 +111,16 @@ const AssistantPanel = () => {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // كل حفظٍ يرفعه: قراءةٌ بدأت قبله لا تكتب فوق اختيار المالك الأحدث
+  const settingsSeq = useRef(0);
+  const refetchSettings = () => {
+    const seq = settingsSeq.current;
+    getAssistantSettings()
+      .then((s) => {
+        if (settingsSeq.current === seq) setSettings(s);
+      })
+      .catch(() => undefined);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -498,6 +508,7 @@ const AssistantPanel = () => {
     if (!settings) return;
 
     const previous = settings;
+    settingsSeq.current++;
     setSettings({ ...settings, ...patch } as AssistantSettings);
 
     try {
@@ -537,9 +548,7 @@ const AssistantPanel = () => {
       // رسالة الخادم («الموديل مقفول بكلمة سر…») بدل عبارةٍ عامة، والإعدادات من جديد:
       // القفل ربما وُضع بعد فتح اللوحة
       setError(errorText(e, "تعذّر حفظ الإعدادات — بقي الإعداد السابق"));
-      getAssistantSettings()
-        .then(setSettings)
-        .catch(() => undefined);
+      refetchSettings();
     }
   };
 
@@ -587,11 +596,7 @@ const AssistantPanel = () => {
             type="button"
             onClick={() => {
               // اللوحة تبقى مفتوحة بين الصفحات: الترس يقرأ القفل والموديل من جديد
-              if (!showSettings) {
-                getAssistantSettings()
-                  .then(setSettings)
-                  .catch(() => undefined);
-              }
+              if (!showSettings) refetchSettings();
               setShowSettings((v) => !v);
             }}
             title="إعدادات المساعد"

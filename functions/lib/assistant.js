@@ -1015,7 +1015,7 @@ const fail = (error) => {
 exports.assistantChat = functions
     .runWith({ timeoutSeconds: 540, memory: "1GB" })
     .https.onCall(async (data, context) => {
-    var _a, _b;
+    var _a, _b, _c;
     const uid = await requireAdmin((_a = context.auth) !== null && _a !== void 0 ? _a : undefined);
     try {
         const settings = await loadSettings();
@@ -1096,6 +1096,11 @@ exports.assistantChat = functions
         // يضفها يُعلَّم «جُرّب» فلا تعيده قائمة store_problems مع كل «كمل»
         const findRounds = new Map();
         const carded = new Set();
+        // منتجاتٌ طلب النموذج إضافة صورها، نُفّذ الطلب أو رُفض لوقتٍ أو سقف: وجد مطابقاً،
+        // فلا تُعلَّم «جُرّبت بلا مطابق» وتختفي ثلاثة أيام
+        const addNamed = new Set();
+        // آخر دورةٍ أنهى النموذج ردّها (لا توقّفاً مؤقتاً ولا قطعاً لطوله): ما عُرض قبلها قُرئ
+        let lastCompleteRound = -1;
         // دورة آخر ردٍّ وصل من النموذج: ما نُفّذ قبلها قرأه
         let lastResponseRound = -1;
         let lateRoundUsed = false;
@@ -1142,6 +1147,8 @@ exports.assistantChat = functions
                 const lastMsg = history[history.length - 1];
                 if (!lateRoundUsed &&
                     left >= LATE_CALL_MIN_MS &&
+                    round < MAX_ROUNDS - 1 &&
+                    toolCalls < MAX_TOOL_CALLS &&
                     lastMsg !== undefined &&
                     lastMsg.role === "user" &&
                     Array.isArray(lastMsg.content) &&
@@ -1252,6 +1259,9 @@ exports.assistantChat = functions
                 stoppedBy = "refusal";
                 break;
             }
+            if (response.stop_reason === "end_turn" || response.stop_reason === "tool_use") {
+                lastCompleteRound = round;
+            }
             // النموذج قرأ نتائج الدورة السابقة وأجاب عنها
             unread = [];
             const texts = [];
@@ -1268,8 +1278,12 @@ exports.assistantChat = functions
                     continue;
                 }
                 afterText = false;
-                if (block.type === "tool_use")
+                if (block.type === "tool_use") {
                     toolUses.push(block);
+                    if (block.name === "add_web_images") {
+                        addNamed.add(String((_b = (block.input || {}).product_id) !== null && _b !== void 0 ? _b : "").trim());
+                    }
+                }
                 if (block.type === "server_tool_use")
                     toolsUsed.push(String(block.name));
                 // روابط النتائج وحدها تفتحها find_page_images
@@ -1502,17 +1516,18 @@ exports.assistantChat = functions
                 stoppedBy = "tool_limit";
             }
         }
-        // تنبيهٌ لم يُستدعَ بعده شيء وكُتب له «—» (أو لا شيء): لم يكن السؤال عن صور، وجوابه الأول هو الجواب
+        // تنبيهٌ لم يُستدعَ بعده شيء وبدأ ردّه بـ«—» (ولو أتبعه بكلام) أو لم يكن فيه حرف: لم
+        // يكن السؤال عن صور، وجوابه الأول هو الجواب — وإن لم يكن له جواب فلا يُعرض «—» وحده
         if (toolCallsAtNudge >= 0 &&
             toolCalls === toolCallsAtNudge &&
-            preNudgeReply &&
-            !/[\p{L}\p{N}]/u.test(reply === preNudgeReply ? "" : reply)) {
+            reply !== preNudgeReply &&
+            (/^[\s«"'(]*[—–]/.test(reply) || !/[\p{L}\p{N}]/u.test(reply))) {
             reply = preNudgeReply;
         }
         // منتجاتٌ قرأ النموذج صور صفحاتها ولم تخرج لها بطاقة: لا مطابق فيها. تُعلَّم
         // فلا تعيدها store_problems أول القائمة مع كل «كمل» ويُدفع بحثها كل مرة
         const tried = [...findRounds]
-            .filter(([p, r]) => r < lastResponseRound && !carded.has(p))
+            .filter(([p, r]) => r < lastCompleteRound && !carded.has(p) && !addNamed.has(p))
             .map(([p]) => p);
         if (tried.length > 0) {
             try {
@@ -1544,7 +1559,7 @@ exports.assistantChat = functions
             uid,
             conversationId,
             model: settings.model,
-            question: (0, assistantHelpers_1.cut)((_b = incoming[incoming.length - 1]) === null || _b === void 0 ? void 0 : _b.text, 200),
+            question: (0, assistantHelpers_1.cut)((_c = incoming[incoming.length - 1]) === null || _c === void 0 ? void 0 : _c.text, 200),
             replyPreview: (0, assistantHelpers_1.cut)(reply, 200),
             tools: toolsUsed.slice(0, 20),
             skippedTools: skippedTools.slice(0, 20),
@@ -1595,7 +1610,13 @@ const LOCK_WIDE_MAX = 20;
 const LOCK_WIDE_WINDOW_MS = 60 * 60 * 1000;
 const hashLockPassword = (password, salt) => (0, crypto_1.scryptSync)(password, salt, 32).toString("hex");
 /** قفلٌ تالف يبقى قفلاً: لا يفتحه شيء، ويُحذف من الكونسول */
-const lockOf = (l) => l ? { salt: String(l.salt || ""), hash: String(l.hash || "") } : null;
+const lockOf = (l) => l
+    ? {
+        salt: String(l.salt || ""),
+        hash: String(l.hash || ""),
+        ...(typeof l.setBy === "string" ? { setBy: l.setBy } : {}),
+    }
+    : null;
 const lockMatches = (lock, password) => {
     if (!lock.salt || !/^[0-9a-f]{64}$/.test(lock.hash))
         return false;
@@ -1626,10 +1647,13 @@ const checkLockPassword = async (uid, lock, given) => {
         // عدّاد القفل كله يبدأ من الصفر مع كل قفلٍ جديد (ملحٌ آخر)
         const wideRecent = w.salt === lock.salt && now - (Number(w.firstAt) || 0) < LOCK_WIDE_WINDOW_MS;
         const wideCount = wideRecent ? Number(w.count) || 0 : 0;
+        // من وضع القفل لا يوقفه العدّاد المشترك: مشرفٌ يرقّي حساباتٍ ويخطئ بها كان يستنفده
+        // أول كل ساعة فيُحبس المالك عن قفله وكلمة سرّه صحيحة. حدّه الخاص باقٍ
+        const owner = typeof lock.setBy === "string" && lock.setBy === uid;
         if (count >= LOCK_FAILS_MAX) {
             throw new functions.https.HttpsError("resource-exhausted", "محاولات خاطئة كثيرة — جرّب بعد ربع ساعة");
         }
-        if (wideCount >= LOCK_WIDE_MAX) {
+        if (!owner && wideCount >= LOCK_WIDE_MAX) {
             throw new functions.https.HttpsError("resource-exhausted", "محاولات خاطئة كثيرة على قفل الموديل — جرّب بعد ساعة");
         }
         tx.set(ref, {
@@ -1637,12 +1661,14 @@ const checkLockPassword = async (uid, lock, given) => {
             firstAt: recent ? Number(f.firstAt) : now,
             lastAttempt: attempt,
         });
-        tx.set(wideRef, {
-            salt: lock.salt,
-            count: wideCount + 1,
-            firstAt: wideRecent ? Number(w.firstAt) : now,
-            lastAttempt: attempt,
-        });
+        if (!owner) {
+            tx.set(wideRef, {
+                salt: lock.salt,
+                count: wideCount + 1,
+                firstAt: wideRecent ? Number(w.firstAt) : now,
+                lastAttempt: attempt,
+            });
+        }
     });
     if (password.length > LOCK_MAX || !lockMatches(lock, password)) {
         throw new functions.https.HttpsError("permission-denied", "كلمة السر غير صحيحة");

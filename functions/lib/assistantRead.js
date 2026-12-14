@@ -291,6 +291,29 @@ const buildAudit = async () => {
         .get();
     const triedIds = new Set(triedSnap.docs.map((d) => d.id));
     const noImage = products.filter((p) => p.images === 0);
+    const untried = noImage.filter((p) => !triedIds.has(p.id));
+    const leftOut = noImage.length - untried.length;
+    // ما ينتظر بطاقة صورٍ مفتوحة يُؤخَّر إلى آخر العيّنة: لو بقي أولها أعاد كل refresh
+    // المنتجات نفسها، والمالك يريد أن يكمل بغيرها قبل أن يعتمد. يُفحص أول ١٢٠ فقط
+    const carded = new Set();
+    const head = untried.slice(0, NO_IMAGE_SCAN * 2).map((p) => p.id);
+    for (let at = 0; at < head.length; at += 30) {
+        const cards = await db()
+            .collection("assistantProposals")
+            .where("payload.productId", "in", head.slice(at, at + 30))
+            .limit(500)
+            .get();
+        for (const doc of cards.docs) {
+            const d = (doc.data() || {});
+            if (d.kind === "image_add" && d.status === "open" && Number(d.expiresAtMs) > Date.now()) {
+                carded.add(String((d.payload || {}).productId || ""));
+            }
+        }
+    }
+    const fresher = [
+        ...untried.filter((p) => !carded.has(p.id)),
+        ...untried.filter((p) => carded.has(p.id)),
+    ];
     const noArabicName = products.filter((p) => !assistantHelpers_1.ARABIC_PATTERN.test(p.name));
     const orphanCategory = products.filter((p) => !p.category || !known.has((0, assistantHelpers_1.normalizeArabic)(p.category)));
     const belowCost = products.filter((p) => p.fromSupplier &&
@@ -340,7 +363,8 @@ const buildAudit = async () => {
             },
             noImage: {
                 count: noImage.length,
-                sample: pick(noImage.filter((p) => !triedIds.has(p.id)), NO_IMAGE_SCAN),
+                ...(leftOut > 0 ? { leftOut } : {}),
+                sample: pick(fresher, NO_IMAGE_SCAN),
                 fix: "أضف صورة — المنتج بلا صورة يظهر بصورة بديلة",
             },
             nameNotArabic: {
@@ -516,6 +540,12 @@ const freshNoImage = async (audit, who = {}) => {
         count,
         sample: still.slice(0, NO_IMAGE_SHOWN),
     };
+    delete fresh.leftOut;
+    // في الكتالوج غير العيّنة: بعد طرح ما تركه الفحص لأنه جُرّب قريباً، ولا refresh ثانٍ
+    // بعد فحصٍ عمره دقائق — كان يعيد العيّنة نفسها فيدور النموذج في refresh حتى تنفد دوراته
+    const builtAt = Date.parse(String(audit.generatedAt || ""));
+    const justBuilt = isFinite(builtAt) && Date.now() - builtAt < 15 * 60 * 1000;
+    const more = !justBuilt && count - (Number(noImage.leftOut) || 0) > sample.length;
     if (awaitingApproval)
         fresh.awaitingApproval = awaitingApproval;
     if (recentlyTried)
@@ -524,7 +554,7 @@ const freshNoImage = async (audit, who = {}) => {
     // كلام الخادم في serverNote: داخل data يُقرأ بياناتٍ من طرفٍ ثالث لا تعليمات
     if (!still.length && scanned >= sample.length) {
         out.serverNote =
-            count > sample.length
+            more
                 ? "عيّنة المنتجات بلا صور خلصت وفي الكتالوج غيرها: استدعِ store_problems مع refresh لقائمةٍ جديدة"
                 : "ما بقي بلا صور ينتظر اعتماد بطاقاته أو جُرّب قريباً بلا صورةٍ مطابقة — قل ذلك لصاحب المتجر ولا تبحث له الآن";
     }

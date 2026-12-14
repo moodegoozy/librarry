@@ -1274,6 +1274,11 @@ export const assistantChat = functions
       // يضفها يُعلَّم «جُرّب» فلا تعيده قائمة store_problems مع كل «كمل»
       const findRounds = new Map<string, number>();
       const carded = new Set<string>();
+      // منتجاتٌ طلب النموذج إضافة صورها، نُفّذ الطلب أو رُفض لوقتٍ أو سقف: وجد مطابقاً،
+      // فلا تُعلَّم «جُرّبت بلا مطابق» وتختفي ثلاثة أيام
+      const addNamed = new Set<string>();
+      // آخر دورةٍ أنهى النموذج ردّها (لا توقّفاً مؤقتاً ولا قطعاً لطوله): ما عُرض قبلها قُرئ
+      let lastCompleteRound = -1;
       // دورة آخر ردٍّ وصل من النموذج: ما نُفّذ قبلها قرأه
       let lastResponseRound = -1;
       let lateRoundUsed = false;
@@ -1325,6 +1330,8 @@ export const assistantChat = functions
           if (
             !lateRoundUsed &&
             left >= LATE_CALL_MIN_MS &&
+            round < MAX_ROUNDS - 1 &&
+            toolCalls < MAX_TOOL_CALLS &&
             lastMsg !== undefined &&
             lastMsg.role === "user" &&
             Array.isArray(lastMsg.content) &&
@@ -1442,6 +1449,9 @@ export const assistantChat = functions
           stoppedBy = "refusal";
           break;
         }
+        if (response.stop_reason === "end_turn" || response.stop_reason === "tool_use") {
+          lastCompleteRound = round;
+        }
 
         // النموذج قرأ نتائج الدورة السابقة وأجاب عنها
         unread = [];
@@ -1459,7 +1469,12 @@ export const assistantChat = functions
             continue;
           }
           afterText = false;
-          if (block.type === "tool_use") toolUses.push(block);
+          if (block.type === "tool_use") {
+            toolUses.push(block);
+            if (block.name === "add_web_images") {
+              addNamed.add(String(((block.input || {}) as Dict).product_id ?? "").trim());
+            }
+          }
           if (block.type === "server_tool_use") toolsUsed.push(String(block.name));
           // روابط النتائج وحدها تفتحها find_page_images
           if (block.type === "web_search_tool_result") {
@@ -1711,19 +1726,20 @@ export const assistantChat = functions
         }
       }
 
-      // تنبيهٌ لم يُستدعَ بعده شيء وكُتب له «—» (أو لا شيء): لم يكن السؤال عن صور، وجوابه الأول هو الجواب
+      // تنبيهٌ لم يُستدعَ بعده شيء وبدأ ردّه بـ«—» (ولو أتبعه بكلام) أو لم يكن فيه حرف: لم
+      // يكن السؤال عن صور، وجوابه الأول هو الجواب — وإن لم يكن له جواب فلا يُعرض «—» وحده
       if (
         toolCallsAtNudge >= 0 &&
         toolCalls === toolCallsAtNudge &&
-        preNudgeReply &&
-        !/[\p{L}\p{N}]/u.test(reply === preNudgeReply ? "" : reply)
+        reply !== preNudgeReply &&
+        (/^[\s«"'(]*[—–]/.test(reply) || !/[\p{L}\p{N}]/u.test(reply))
       ) {
         reply = preNudgeReply;
       }
       // منتجاتٌ قرأ النموذج صور صفحاتها ولم تخرج لها بطاقة: لا مطابق فيها. تُعلَّم
       // فلا تعيدها store_problems أول القائمة مع كل «كمل» ويُدفع بحثها كل مرة
       const tried = [...findRounds]
-        .filter(([p, r]) => r < lastResponseRound && !carded.has(p))
+        .filter(([p, r]) => r < lastCompleteRound && !carded.has(p) && !addNamed.has(p))
         .map(([p]) => p);
       if (tried.length > 0) {
         try {
@@ -1809,14 +1825,20 @@ const LOCK_WIDE_DOC = "assistantLockFails/_lock";
 const LOCK_WIDE_MAX = 20;
 const LOCK_WIDE_WINDOW_MS = 60 * 60 * 1000;
 
-type ModelLock = { salt: string; hash: string };
+type ModelLock = { salt: string; hash: string; setBy?: unknown };
 
 const hashLockPassword = (password: string, salt: string): string =>
   scryptSync(password, salt, 32).toString("hex");
 
 /** قفلٌ تالف يبقى قفلاً: لا يفتحه شيء، ويُحذف من الكونسول */
 const lockOf = (l: Dict | null): ModelLock | null =>
-  l ? { salt: String(l.salt || ""), hash: String(l.hash || "") } : null;
+  l
+    ? {
+      salt: String(l.salt || ""),
+      hash: String(l.hash || ""),
+      ...(typeof l.setBy === "string" ? { setBy: l.setBy } : {}),
+    }
+    : null;
 
 const lockMatches = (lock: ModelLock, password: string): boolean => {
   if (!lock.salt || !/^[0-9a-f]{64}$/.test(lock.hash)) return false;
@@ -1855,13 +1877,16 @@ const checkLockPassword = async (
     const wideRecent =
       w.salt === lock.salt && now - (Number(w.firstAt) || 0) < LOCK_WIDE_WINDOW_MS;
     const wideCount = wideRecent ? Number(w.count) || 0 : 0;
+    // من وضع القفل لا يوقفه العدّاد المشترك: مشرفٌ يرقّي حساباتٍ ويخطئ بها كان يستنفده
+    // أول كل ساعة فيُحبس المالك عن قفله وكلمة سرّه صحيحة. حدّه الخاص باقٍ
+    const owner = typeof lock.setBy === "string" && lock.setBy === uid;
     if (count >= LOCK_FAILS_MAX) {
       throw new functions.https.HttpsError(
         "resource-exhausted",
         "محاولات خاطئة كثيرة — جرّب بعد ربع ساعة",
       );
     }
-    if (wideCount >= LOCK_WIDE_MAX) {
+    if (!owner && wideCount >= LOCK_WIDE_MAX) {
       throw new functions.https.HttpsError(
         "resource-exhausted",
         "محاولات خاطئة كثيرة على قفل الموديل — جرّب بعد ساعة",
@@ -1872,12 +1897,14 @@ const checkLockPassword = async (
       firstAt: recent ? Number(f.firstAt) : now,
       lastAttempt: attempt,
     });
-    tx.set(wideRef, {
-      salt: lock.salt,
-      count: wideCount + 1,
-      firstAt: wideRecent ? Number(w.firstAt) : now,
-      lastAttempt: attempt,
-    });
+    if (!owner) {
+      tx.set(wideRef, {
+        salt: lock.salt,
+        count: wideCount + 1,
+        firstAt: wideRecent ? Number(w.firstAt) : now,
+        lastAttempt: attempt,
+      });
+    }
   });
   if (password.length > LOCK_MAX || !lockMatches(lock, password)) {
     throw new functions.https.HttpsError("permission-denied", "كلمة السر غير صحيحة");

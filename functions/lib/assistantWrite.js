@@ -2746,6 +2746,15 @@ const decideProposal = async (proposalId, uid, approve) => {
                 status: "rejected",
                 decidedAt: admin.firestore.FieldValue.serverTimestamp(),
             });
+            // صورٌ رفضها المالك لا تُعرض عليه بعد refresh: يُعلَّم المنتج مجرَّباً
+            const rejectedFor = String((p.payload || {}).productId || "");
+            if (p.kind === "image_add" && /^[^/]{1,700}$/.test(rejectedFor) && !/^__.*__$/.test(rejectedFor) && rejectedFor !== "." && rejectedFor !== "..") {
+                tx.set(db().doc(`assistantImageTried/${rejectedFor}`), {
+                    at: Date.now(),
+                    uid,
+                    rejected: true,
+                });
+            }
             orphan.paths = filesOf(p);
             return { ok: true, status: "rejected", summary: "أُلغي الاقتراح" };
         }
