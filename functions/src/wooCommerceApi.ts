@@ -35,6 +35,7 @@
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
+import { UNLIMITED_STOCK } from "./stock";
 
 const KEYS_DOC = "settings/wooKeys";
 
@@ -332,6 +333,25 @@ function toNumber(value: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * المخزون من حمولة ووكومرس.
+ *
+ * منتجٌ «بلا إدارة مخزون» (`manage_stock: false`) يصل بـ`stock_quantity: null` و
+ * `stock_status: "instock"` — كان يُنشأ بمخزون صفر فيُعطَّل بيعه، فيُسجَّل كمية غير
+ * محدودة. وحالة `outofstock` بلا كمية = صفر. الكمية الرقمية تُقدَّم دائماً.
+ * undefined حين لا تحمل الحمولة شيئاً من ذلك: تحديثٌ جزئي (PUT بالسعر وحده)
+ * يجب ألا يمسّ المخزون.
+ */
+function wooStock(body: Record<string, unknown>): number | undefined {
+  const quantity = toNumber(body.stock_quantity);
+  if (quantity !== undefined) return quantity;
+  if (body.manage_stock === false && body.stock_status !== "outofstock") {
+    return UNLIMITED_STOCK;
+  }
+  if (body.stock_status === "outofstock") return 0;
+  return undefined;
+}
+
 function wooToProduct(body: Record<string, unknown>): FirestoreProduct {
   const out: FirestoreProduct = {};
   if (typeof body.name === "string") out.name = body.name;
@@ -357,7 +377,7 @@ function wooToProduct(body: Record<string, unknown>): FirestoreProduct {
     out.oldPrice = null;
   }
 
-  const stock = toNumber(body.stock_quantity);
+  const stock = wooStock(body);
   if (stock !== undefined) out.stock = stock;
   if (typeof body.sku === "string") out.sku = body.sku;
   if (typeof body.featured === "boolean") out.featured = body.featured;
@@ -600,11 +620,13 @@ function wooToVariant(raw: Record<string, unknown>): Record<string, unknown> | n
     id,
     sku: String(raw.sku || ""),
     options,
-    stock: toNumber(raw.stock_quantity) ?? 0,
     images,
     supplierVariantId: String(raw.id || ""),
   };
 
+  // بلا حقول مخزون لا يُكتب المخزون (القارئ يعدّ الغائب صفراً كما كان)
+  const stock = wooStock(raw);
+  if (stock !== undefined) variant.stock = stock;
   if (price !== undefined) variant.price = price;
   // السعر القديم يُعرض مشطوباً — فقط إن كان خصماً حقيقياً
   if (regular !== undefined && price !== undefined && regular > price) {

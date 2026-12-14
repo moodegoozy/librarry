@@ -19,6 +19,7 @@ import {
   parseSupplierRows,
 } from "../../utils/supplierImport";
 import type { ParsedRow } from "../../utils/supplierImport";
+import { formatStock, isUnlimitedStock } from "../../utils/stock";
 import { formatSAR } from "./supplierStatus";
 
 interface Props {
@@ -48,10 +49,16 @@ const SupplierBulkImport: React.FC<Props> = ({
 
   const valid = rows.filter((row) => row.product);
   const invalid = rows.filter((row) => !row.product);
-  const totalValue = valid.reduce(
-    (sum, row) => sum + (row.product?.supplierPrice || 0) * (row.product?.stock || 0),
-    0,
-  );
+  // الكمية غير المحدودة (٩٩٩) ليست قطعاً في المخزن: ضربها في السعر أظهر
+  // عشرات الملايين لملف زد حقيقي، فتُستبعد من المجموع ويُقال ذلك تحته
+  const unlimitedRows = valid.filter((row) =>
+    isUnlimitedStock(row.product?.stock || 0),
+  ).length;
+  const totalValue = valid.reduce((sum, row) => {
+    const stock = row.product?.stock || 0;
+    if (isUnlimitedStock(stock)) return sum;
+    return sum + (row.product?.supplierPrice || 0) * stock;
+  }, 0);
   const withoutImages = valid.filter(
     (row) => (row.product?.images.length || 0) === 0,
   ).length;
@@ -259,6 +266,11 @@ const SupplierBulkImport: React.FC<Props> = ({
                 <div>
                   <div className="sp-stat-value">{formatSAR(totalValue)}</div>
                   <div className="sp-stat-label">قيمة المخزون بسعرك</div>
+                  {unlimitedRows > 0 && (
+                    <div className="sp-stat-label" style={{ fontSize: 12 }}>
+                      لا تشمل {unlimitedRows} منتج كميته غير محدودة
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -283,7 +295,9 @@ const SupplierBulkImport: React.FC<Props> = ({
                       <td>
                         {row.product ? formatSAR(row.product.supplierPrice) : "—"}
                       </td>
-                      <td>{row.product?.stock ?? "—"}</td>
+                      <td>
+                        {row.product ? formatStock(row.product.stock) : "—"}
+                      </td>
                       <td>{row.product?.images.length ?? 0}</td>
                       <td>
                         {row.errors.length > 0 ? (

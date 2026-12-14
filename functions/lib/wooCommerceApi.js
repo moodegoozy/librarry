@@ -73,6 +73,7 @@ exports.buildWooOrderPayload = buildWooOrderPayload;
 const functions = __importStar(require("firebase-functions"));
 const admin = __importStar(require("firebase-admin"));
 const crypto_1 = require("crypto");
+const stock_1 = require("./stock");
 const KEYS_DOC = "settings/wooKeys";
 // ---------- Helpers ----------
 function sha256(s) {
@@ -333,6 +334,26 @@ function toNumber(value) {
     }
     return undefined;
 }
+/**
+ * المخزون من حمولة ووكومرس.
+ *
+ * منتجٌ «بلا إدارة مخزون» (`manage_stock: false`) يصل بـ`stock_quantity: null` و
+ * `stock_status: "instock"` — كان يُنشأ بمخزون صفر فيُعطَّل بيعه، فيُسجَّل كمية غير
+ * محدودة. وحالة `outofstock` بلا كمية = صفر. الكمية الرقمية تُقدَّم دائماً.
+ * undefined حين لا تحمل الحمولة شيئاً من ذلك: تحديثٌ جزئي (PUT بالسعر وحده)
+ * يجب ألا يمسّ المخزون.
+ */
+function wooStock(body) {
+    const quantity = toNumber(body.stock_quantity);
+    if (quantity !== undefined)
+        return quantity;
+    if (body.manage_stock === false && body.stock_status !== "outofstock") {
+        return stock_1.UNLIMITED_STOCK;
+    }
+    if (body.stock_status === "outofstock")
+        return 0;
+    return undefined;
+}
 function wooToProduct(body) {
     var _a;
     const out = {};
@@ -359,7 +380,7 @@ function wooToProduct(body) {
     else if (price !== undefined) {
         out.oldPrice = null;
     }
-    const stock = toNumber(body.stock_quantity);
+    const stock = wooStock(body);
     if (stock !== undefined)
         out.stock = stock;
     if (typeof body.sku === "string")
@@ -522,7 +543,7 @@ function orderToWoo(id, o, skuMap) {
  * بينما متجرنا يخزّنها كخريطة {اللون: أحمر} ليسهل مطابقتها عند الشراء.
  */
 function wooToVariant(raw) {
-    var _a, _b;
+    var _a;
     const attrs = Array.isArray(raw.attributes)
         ? raw.attributes
         : [];
@@ -550,10 +571,13 @@ function wooToVariant(raw) {
         id,
         sku: String(raw.sku || ""),
         options,
-        stock: (_b = toNumber(raw.stock_quantity)) !== null && _b !== void 0 ? _b : 0,
         images,
         supplierVariantId: String(raw.id || ""),
     };
+    // بلا حقول مخزون لا يُكتب المخزون (القارئ يعدّ الغائب صفراً كما كان)
+    const stock = wooStock(raw);
+    if (stock !== undefined)
+        variant.stock = stock;
     if (price !== undefined)
         variant.price = price;
     // السعر القديم يُعرض مشطوباً — فقط إن كان خصماً حقيقياً

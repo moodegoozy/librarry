@@ -46,6 +46,7 @@ const autoTranslate = __importStar(require("./autoTranslate"));
 const amazonScraper_1 = require("./amazonScraper");
 const emailService_1 = require("./emailService");
 const crypto_1 = require("crypto");
+const stock_1 = require("./stock");
 admin.initializeApp();
 // مؤقت — استيراد منتجات مورد دفعةً واحدة، يُحذف فور انتهاء الاستيراد
 // ==================== بوابة الموردين ====================
@@ -1196,18 +1197,15 @@ exports.onOrderCreated = functions.firestore
     var _a, _b;
     const order = snap.data();
     const orderId = context.params.orderId;
-    // خصم المخزون يتم من السيرفر لتجاوز قيود صلاحيات العميل
+    // خصم المخزون يتم من السيرفر لتجاوز قيود صلاحيات العميل.
+    // المنتج غير المحدود (UNLIMITED_STOCK فأكثر) لا يُخصم منه — انظر stock.ts
     try {
-        const db = admin.firestore();
-        const batch = db.batch();
-        for (const item of order.items || []) {
-            const productRef = db.doc(`products/${item.productId}`);
-            batch.update(productRef, {
-                stock: admin.firestore.FieldValue.increment(-(item.quantity || 0)),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
+        const { missing, already } = await (0, stock_1.decrementOrderStock)(admin.firestore(), order.items, orderId);
+        if (already)
+            console.log(`الطلب ${orderId}: خُصم مخزونه من قبل — لم يُخصم ثانيةً`);
+        if (missing.length > 0) {
+            console.warn(`الطلب ${orderId}: منتجات غير موجودة لم يُخصم مخزونها: ${missing.join(", ")}`);
         }
-        await batch.commit();
     }
     catch (stockError) {
         console.error(`Error decrementing stock for order ${orderId}:`, stockError);

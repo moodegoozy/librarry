@@ -22,6 +22,7 @@ import {
 import { uploadImages } from "../../services/storage";
 import type { Supplier, SupplierProduct } from "../../types";
 import { PRODUCT_STATUS_META, formatSAR } from "./supplierStatus";
+import { UNLIMITED_STOCK, formatStock } from "../../utils/stock";
 import SupplierBulkImport from "./SupplierBulkImport";
 
 type Filter = "all" | "draft" | "submitted" | "imported" | "rejected";
@@ -292,7 +293,7 @@ const SupplierProducts: React.FC = () => {
                       <td>
                         {product.storePrice ? formatSAR(product.storePrice) : "—"}
                       </td>
-                      <td>{product.stock}</td>
+                      <td>{formatStock(product.stock)}</td>
                       <td>
                         <span className={`sp-badge ${meta.className}`}>
                           {meta.label}
@@ -503,6 +504,9 @@ const SupplierProducts: React.FC = () => {
                   onChange={(e) => setForm({ ...form, stock: e.target.value })}
                   required
                 />
+                <span className="sp-field-hint">
+                  {UNLIMITED_STOCK} أو أكثر = كمية غير محدودة
+                </span>
               </div>
             </div>
 

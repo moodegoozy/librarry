@@ -27,6 +27,7 @@ import { uploadImages } from "../../services/storage";
 import { translateNamesFree } from "../../services/translate";
 import { scrapeProductByUrl, convertToProductVariants } from "../../services/scraperService";
 import type { Product, ProductVariantType, ProductVariant } from "../../types";
+import { UNLIMITED_STOCK, isOutOfStock, isUnlimitedStock } from "../../utils/stock";
 import "./Products.css";
 
 const Products: React.FC = () => {
@@ -83,8 +84,8 @@ const Products: React.FC = () => {
     const matchesCategory = !categoryFilter || p.category === categoryFilter;
     const matchesStock =
       !stockFilter ||
-      (stockFilter === "in-stock" && p.stock > 0) ||
-      (stockFilter === "out-of-stock" && p.stock === 0);
+      (stockFilter === "in-stock" && !isOutOfStock(p.stock)) ||
+      (stockFilter === "out-of-stock" && isOutOfStock(p.stock));
     return matchesSearch && matchesCategory && matchesStock;
   });
 
@@ -839,7 +840,11 @@ const Products: React.FC = () => {
                     <span
                       className={`stock-badge ${product.stock > 0 ? "in-stock" : "out-of-stock"}`}
                     >
-                      {product.stock > 0 ? `${product.stock} وحدة` : "نفذت"}
+                      {product.stock > 0
+                        ? isUnlimitedStock(product.stock)
+                          ? "غير محدود"
+                          : `${product.stock} وحدة`
+                        : "نفذت"}
                     </span>
                   </td>
                   <td>
@@ -1034,6 +1039,9 @@ const Products: React.FC = () => {
                       }
                       required
                     />
+                    <small style={{ display: "block", marginTop: 4, opacity: 0.75 }}>
+                      {UNLIMITED_STOCK} أو أكثر = كمية غير محدودة، لا تنقص مع البيع
+                    </small>
                   </div>
                 </div>
 

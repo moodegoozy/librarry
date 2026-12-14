@@ -5,6 +5,7 @@ import type { Product } from "../../types";
 import { useStore } from "../../store/useStore";
 import BuyNowModal from "../BuyNowModal/BuyNowModal";
 import { PLACEHOLDER_IMAGE, handleImageError } from "../../utils/productImage";
+import { isOutOfStock } from "../../utils/stock";
 import "./ProductCard.css";
 import "./ProductCard.premium.css";
 
@@ -17,6 +18,8 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const navigate = useNavigate();
   const [showBuyNow, setShowBuyNow] = useState(false);
   const wishlisted = isInWishlist(product.id);
+  // سالبٌ بعد بيعٍ زائد يُعدّ نافداً أيضاً — الشارة والزرّان يقرؤون الشرط نفسه
+  const soldOut = isOutOfStock(product.stock);
 
   // المنتجات ذات الخيارات تحتاج اختياراً أولاً — نوجّه لصفحة المنتج
   const handleBuyNow = () => {
@@ -25,6 +28,16 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       return;
     }
     setShowBuyNow(true);
+  };
+
+  // وكذلك الإضافة للسلة: من البطاقة كانت تُضيف المنتج بلا خيار وبالسعر الأساسي
+  // (أقل الخيارات سعراً)، فيُباع الخيار الأغلى بسعر الأرخص
+  const handleAddToCart = () => {
+    if (product.hasVariants) {
+      navigate(`/product/${product.id}`);
+      return;
+    }
+    addToCart(product);
   };
 
   const categoryName =
@@ -49,9 +62,7 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       <div className="product-badges">
         {discount > 0 && <span className="badge-discount">-{discount}%</span>}
         {product.featured && <span className="badge-featured">مميز</span>}
-        {product.stock === 0 && (
-          <span className="badge-soldout">نفذت الكمية</span>
-        )}
+        {soldOut && <span className="badge-soldout">نفذت الكمية</span>}
       </div>
 
       {/* Image */}
@@ -119,8 +130,8 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         <div className="product-buttons">
           <button
             className="add-to-cart-btn"
-            onClick={() => addToCart(product)}
-            disabled={product.stock === 0}
+            onClick={handleAddToCart}
+            disabled={soldOut}
           >
             <ShoppingCart size={18} />
             <span>أضف للسلة</span>
@@ -128,7 +139,7 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <button
             className="buy-now-btn"
             onClick={handleBuyNow}
-            disabled={product.stock === 0}
+            disabled={soldOut}
           >
             <Zap size={18} />
             <span>اشترِ الآن</span>

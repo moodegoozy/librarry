@@ -5,6 +5,7 @@ import type { Product } from "../../types";
 import { useStore } from "../../store/useStore";
 import PhoneAuth from "../PhoneAuth/PhoneAuth";
 import { PLACEHOLDER_IMAGE, handleImageError } from "../../utils/productImage";
+import { isOutOfStock } from "../../utils/stock";
 import "./BuyNowModal.css";
 
 /**
@@ -16,6 +17,10 @@ import "./BuyNowModal.css";
  */
 
 interface BuyNowModalProps {
+  /**
+   * المنتج كما يدخل السلة: صفحة المنتج تمرّر فيه سعر الخيار المختار وسعره
+   * القديم، فالنافذة تعرض ذلك السعر وتُضيف به — لا السعر الأساسي.
+   */
   product: Product;
   quantity?: number;
   selectedVariants?: Record<string, string>;
@@ -36,6 +41,8 @@ const BuyNowModal: React.FC<BuyNowModalProps> = ({
   const [proceeding, setProceeding] = useState(false);
   // نضمن ألا نُضيف المنتج أكثر من مرة مهما تكرّر التصيير
   const doneRef = useRef(false);
+  // الشرط نفسه الذي يعطّل زرّ «اشترِ الآن»: صفرٌ أو سالب = نافد، فلا يُضاف للسلة
+  const soldOut = isOutOfStock(product.stock);
 
   const formatPrice = (price: number) =>
     new Intl.NumberFormat("ar-SA", {
@@ -44,7 +51,7 @@ const BuyNowModal: React.FC<BuyNowModalProps> = ({
     }).format(price);
 
   const proceedToCheckout = React.useCallback(() => {
-    if (doneRef.current) return;
+    if (doneRef.current || soldOut) return;
     doneRef.current = true;
     setProceeding(true);
 
@@ -57,7 +64,7 @@ const BuyNowModal: React.FC<BuyNowModalProps> = ({
       quantity
     );
     navigate("/checkout");
-  }, [addToCart, images, navigate, product, quantity, selectedVariants]);
+  }, [addToCart, images, navigate, product, quantity, selectedVariants, soldOut]);
 
   // العميل مسجّل بالفعل — لا داعي لأي تحقق
   useEffect(() => {
@@ -135,7 +142,9 @@ const BuyNowModal: React.FC<BuyNowModalProps> = ({
         </div>
 
         <div className="buynow-body">
-          {proceeding ? (
+          {soldOut ? (
+            <p className="buynow-proceeding">نفذت الكمية</p>
+          ) : proceeding ? (
             <p className="buynow-proceeding">جاري تحويلك لإتمام الطلب...</p>
           ) : (
             <PhoneAuth mode="checkout" onSuccess={() => proceedToCheckout()} />

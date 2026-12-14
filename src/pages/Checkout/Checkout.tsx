@@ -19,6 +19,7 @@ import {
   getProductsByIds,
 } from "../../services/firestore";
 import { calculateShipping, cartNeedsShipping } from "../../utils/shipping";
+import { isUnlimitedStock } from "../../utils/stock";
 import type { CartItem } from "../../types";
 import { createTamaraCheckout, authorizeTamaraOrder } from "../../services/tamara";
 import { createTabbyCheckout, captureTabbyPayment } from "../../services/tabby";
@@ -44,18 +45,31 @@ import "./Checkout.css";
  * على نسخة محمّلة في الذاكرة — أدق (المخزون قد يكون تغيّر) وأخف (عدد عناصر
  * السلة فقط). عند فشل القراءة نسمح بالمتابعة: المشغّل يخصم المخزون لاحقاً،
  * وحجب الطلب بسبب عطل شبكة أسوأ من تمريره.
+ *
+ * المنتج الواحد قد يشغل أكثر من سطر (خيارات مختلفة)، والمشغّل يخصم كل الأسطر
+ * من مخزون المنتج الواحد — فنقارن مجموع أسطره لا كل سطر وحده، وإلا مرّ طلب
+ * ٣ + ٣ على مخزون ٥. مخزون الخيار نفسه لا يُفحص: لا شيء يُنقصه عند البيع، وCJ
+ * يسجّله صفراً حين لا يُستعلم عن مخزونه، ففحصه كان سيحجب بيعاً صحيحاً.
+ * والكمية غير المحدودة (UNLIMITED_STOCK فأكثر) تمرّ دائماً.
  */
 const findStockErrors = async (cart: CartItem[]): Promise<string[]> => {
   try {
-    const fresh = await getProductsByIds(cart.map((item) => item.product.id));
+    const wanted = new Map<string, { name: string; quantity: number }>();
+    for (const item of cart) {
+      const entry = wanted.get(item.product.id);
+      if (entry) entry.quantity += item.quantity;
+      else wanted.set(item.product.id, { name: item.product.name, quantity: item.quantity });
+    }
+
+    const fresh = await getProductsByIds([...wanted.keys()]);
     const byId = new Map(fresh.map((p) => [p.id, p]));
 
-    return cart.flatMap((item) => {
-      const current = byId.get(item.product.id);
-      if (!current || current.stock >= item.quantity) return [];
-      return [
-        `${item.product.name}: متوفر ${current.stock} فقط (طلبت ${item.quantity})`,
-      ];
+    return [...wanted].flatMap(([id, { name, quantity }]) => {
+      const current = byId.get(id);
+      if (!current) return [];
+      const stock = Number(current.stock) || 0;
+      if (isUnlimitedStock(stock) || stock >= quantity) return [];
+      return [`${name}: متوفر ${Math.max(0, stock)} فقط (طلبت ${quantity})`];
     });
   } catch (error) {
     console.error("Stock check failed:", error);

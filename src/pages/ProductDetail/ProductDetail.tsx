@@ -25,6 +25,7 @@ import type { Product } from "../../types";
 import ProductCard from "../../components/ProductCard/ProductCard";
 import BuyNowModal from "../../components/BuyNowModal/BuyNowModal";
 import { PLACEHOLDER_IMAGE, handleImageError } from "../../utils/productImage";
+import { isOutOfStock, isUnlimitedStock } from "../../utils/stock";
 import "./ProductDetail.css";
 
 // تحويل HTML إلى نص عادي
@@ -189,6 +190,17 @@ const ProductDetail: React.FC = () => {
     }).format(price);
   };
 
+  // المنتج كما يدخل السلة، من «أضف للسلة» ومن «اشترِ الآن» معاً.
+  // نمرّر سعر الخيار المختار لا السعر الأساسي — وإلا بِيع الخيار
+  // الأغلى بسعر الأرخص. وكانت «اشترِ الآن» تمرّر المنتج الخام فوقعت في ذلك.
+  const buildCartProduct = (current: Product) => ({
+    ...current,
+    price: displayPrice,
+    ...(displayOldPrice !== undefined && { oldPrice: displayOldPrice }),
+    selectedVariants: Object.keys(selectedVariants).length > 0 ? selectedVariants : undefined,
+    images: displayImages, // استخدم صور المتغير المختار
+  });
+
   const handleAddToCart = () => {
     if (product) {
       // إذا المنتج له متغيرات ولم يتم اختيارها كلها
@@ -196,19 +208,9 @@ const ProductDetail: React.FC = () => {
         alert("يرجى اختيار جميع الخيارات قبل الإضافة للسلة");
         return;
       }
-      
-      // إضافة المنتج مع معلومات المتغيرات.
-      // نمرّر سعر الخيار المختار لا السعر الأساسي — وإلا بِيع الخيار
-      // الأغلى بسعر الأرخص.
-      const productWithVariants = {
-        ...product,
-        price: displayPrice,
-        ...(displayOldPrice !== undefined && { oldPrice: displayOldPrice }),
-        selectedVariants: Object.keys(selectedVariants).length > 0 ? selectedVariants : undefined,
-        images: displayImages, // استخدم صور المتغير المختار
-      };
-      
-      addToCart(productWithVariants, quantity);
+
+      // إضافة المنتج مع معلومات المتغيرات
+      addToCart(buildCartProduct(product), quantity);
       setAddedToCart(true);
       setTimeout(() => setAddedToCart(false), 2000);
     }
@@ -283,6 +285,10 @@ const ProductDetail: React.FC = () => {
 
   const displayPrice = activeVariant?.price ?? product.price;
   const displayOldPrice = activeVariant?.oldPrice ?? product.oldPrice;
+
+  // صفرٌ أو سالب (بيعٌ زائد) = نافد، في الشارة والأزرار وأزرار الكمية معاً.
+  // كانت الأزرار تختبر `=== 0` فبقي «أضف للسلة» مُفعّلاً تحت شارة «نفذت الكمية»
+  const soldOut = isOutOfStock(product.stock);
 
   // خصم حقيقي فقط: سعر قديم مساوٍ للسعر أو أقل ليس تخفيضاً
   const hasDiscount = !!displayOldPrice && displayOldPrice > displayPrice;
@@ -386,12 +392,14 @@ const ProductDetail: React.FC = () => {
 
             {/* Stock Status */}
             <div
-              className={`stock-status ${product.stock > 0 ? "in-stock" : "out-of-stock"}`}
+              className={`stock-status ${soldOut ? "out-of-stock" : "in-stock"}`}
             >
-              {product.stock > 0 ? (
+              {!soldOut ? (
                 <>
                   <span className="status-dot"></span>
-                  متوفر ({product.stock} وحدة)
+                  {isUnlimitedStock(product.stock)
+                    ? "متوفر"
+                    : `متوفر (${product.stock} وحدة)`}
                 </>
               ) : (
                 <>
@@ -462,16 +470,16 @@ const ProductDetail: React.FC = () => {
               <div className="quantity-selector">
                 <button
                   onClick={() => setQuantity(Math.max(1, quantity - 1))}
-                  disabled={product.stock === 0}
+                  disabled={soldOut}
                 >
                   <Minus size={18} />
                 </button>
                 <span>{quantity}</span>
                 <button
                   onClick={() =>
-                    setQuantity(Math.min(product.stock, quantity + 1))
+                    setQuantity(Math.max(1, Math.min(product.stock, quantity + 1)))
                   }
-                  disabled={product.stock === 0}
+                  disabled={soldOut}
                 >
                   <Plus size={18} />
                 </button>
@@ -480,7 +488,7 @@ const ProductDetail: React.FC = () => {
               <button
                 className={`btn btn-primary btn-lg add-to-cart-main ${addedToCart ? "added" : ""}`}
                 onClick={handleAddToCart}
-                disabled={product.stock === 0 || (product.hasVariants && !allVariantsSelected)}
+                disabled={soldOut || (product.hasVariants && !allVariantsSelected)}
               >
                 <ShoppingCart size={20} />
                 {addedToCart ? "تمت الإضافة ✓" : product.hasVariants && !allVariantsSelected ? "اختر الخيارات" : "أضف للسلة"}
@@ -491,7 +499,7 @@ const ProductDetail: React.FC = () => {
             <button
               className="btn btn-lg buy-now-main"
               onClick={handleBuyNow}
-              disabled={product.stock === 0 || (product.hasVariants && !allVariantsSelected)}
+              disabled={soldOut || (product.hasVariants && !allVariantsSelected)}
             >
               <Zap size={20} />
               {product.hasVariants && !allVariantsSelected
@@ -658,7 +666,7 @@ const ProductDetail: React.FC = () => {
 
       {showBuyNow && product && (
         <BuyNowModal
-          product={product}
+          product={buildCartProduct(product)}
           quantity={quantity}
           selectedVariants={
             Object.keys(selectedVariants).length > 0 ? selectedVariants : undefined

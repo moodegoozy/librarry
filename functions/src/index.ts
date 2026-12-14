@@ -9,6 +9,7 @@ import * as autoTranslate from "./autoTranslate";
 import { scrapeAmazonProduct, scrapeAmazonWithApi } from "./amazonScraper";
 import { sendOrderConfirmationEmail, sendOrderStatusUpdateEmail } from "./emailService";
 import { randomBytes, createHash } from "crypto";
+import { decrementOrderStock } from "./stock";
 
 admin.initializeApp();
 
@@ -1376,20 +1377,14 @@ export const onOrderCreated = functions.firestore
     const order = snap.data();
     const orderId = context.params.orderId;
 
-    // خصم المخزون يتم من السيرفر لتجاوز قيود صلاحيات العميل
+    // خصم المخزون يتم من السيرفر لتجاوز قيود صلاحيات العميل.
+    // المنتج غير المحدود (UNLIMITED_STOCK فأكثر) لا يُخصم منه — انظر stock.ts
     try {
-      const db = admin.firestore();
-      const batch = db.batch();
-
-      for (const item of order.items || []) {
-        const productRef = db.doc(`products/${item.productId}`);
-        batch.update(productRef, {
-          stock: admin.firestore.FieldValue.increment(-(item.quantity || 0)),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+      const { missing, already } = await decrementOrderStock(admin.firestore(), order.items, orderId);
+      if (already) console.log(`الطلب ${orderId}: خُصم مخزونه من قبل — لم يُخصم ثانيةً`);
+      if (missing.length > 0) {
+        console.warn(`الطلب ${orderId}: منتجات غير موجودة لم يُخصم مخزونها: ${missing.join(", ")}`);
       }
-
-      await batch.commit();
     } catch (stockError) {
       console.error(`Error decrementing stock for order ${orderId}:`, stockError);
     }

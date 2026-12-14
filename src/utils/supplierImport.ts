@@ -5,6 +5,7 @@
  * صالحة + أخطاء مفهومة لكل صف، فالشاشة تعرض النتيجة والمورد يصحّح قبل الحفظ.
  */
 import type { Category } from "../types";
+import { UNLIMITED_STOCK } from "./stock";
 
 /** أقصى عدد صفوف في الملف الواحد — حماية من ملف ضخم بالخطأ */
 export const MAX_IMPORT_ROWS = 500;
@@ -32,7 +33,8 @@ type Field = keyof ParsedProduct;
 
 /** عناوين الأعمدة المقبولة — عربية وإنجليزية، ليقبل الملف أياً كان مصدره */
 const COLUMN_ALIASES: Record<Field, string[]> = {
-  name: ["اسم المنتج", "الاسم", "المنتج", "name", "product", "product name", "title"],
+  // name_ar / name_en / description_ar / categories: أعمدة ملف التصدير من زد كما هو
+  name: ["اسم المنتج", "الاسم", "المنتج", "name", "product", "product name", "title", "name_ar"],
   nameEn: [
     "الاسم بالانجليزي",
     "الاسم الانجليزي",
@@ -40,8 +42,9 @@ const COLUMN_ALIASES: Record<Field, string[]> = {
     "nameen",
     "name en",
     "english name",
+    "name_en",
   ],
-  description: ["الوصف", "التفاصيل", "description", "details", "desc"],
+  description: ["الوصف", "التفاصيل", "description", "details", "desc", "description_ar"],
   supplierPrice: [
     "سعرك",
     "السعر",
@@ -63,7 +66,7 @@ const COLUMN_ALIASES: Record<Field, string[]> = {
     "كمية",
   ],
   sku: ["رمز المنتج", "الرمز", "رقم المنتج", "sku", "code", "barcode"],
-  category: ["التصنيف", "القسم", "الفئة", "category", "section"],
+  category: ["التصنيف", "القسم", "الفئة", "category", "section", "categories"],
   images: [
     "روابط الصور",
     "رابط الصورة",
@@ -154,6 +157,45 @@ const toNumber = (value: unknown): number | null => {
   return negative ? -parsed : parsed;
 };
 
+/**
+ * مفتاح مقارنة الكلمة: بعد توحيد الحروف تُحذف كل علامة ترقيم ومسافة وتطويل
+ * («Infinite.» و« unlimited! » و«غيرمحدود» و«غير  محدود» كلها كلمةٌ واحدة).
+ * `normalizeHeader` وحده يقصّ المسافات قبل أن يحوّل النقطة إلى مسافة، فكانت
+ * «Infinite.» تبقى «infinite » ولا تطابق.
+ */
+const wordKey = (value: unknown): string =>
+  normalizeHeader(value)
+    .replace(/ـ/g, "")
+    .replace(/[^\p{L}\p{N}∞]+/gu, "");
+
+/**
+ * كلماتٌ تعني «كمية مفتوحة»: زد يصدّر `infinite` لمنتجٍ لا يتتبّع مخزونه. كانت تُقرأ
+ * «فارغة» فتُسجَّل صفراً ويُعطَّل البيع.
+ */
+const UNLIMITED_WORDS = new Set(
+  [
+    "infinite",
+    "infinity",
+    "unlimited",
+    "∞",
+    "غير محدود",
+    "غير محدودة",
+    "غير محدوده",
+    "غيرمحدود",
+    "لا محدود",
+    "لا محدودة",
+    "لا نهائي",
+    "لانهائي",
+    "لا نهائية",
+    "مفتوح",
+    "مفتوحة",
+  ].map(wordKey),
+);
+
+const isUnlimitedWord = (value: unknown): boolean =>
+  value === Infinity ||
+  (typeof value === "string" && UNLIMITED_WORDS.has(wordKey(value)));
+
 const toText = (value: unknown, max = 500): string =>
   String(value ?? "").trim().slice(0, max);
 
@@ -168,22 +210,33 @@ const parseImages = (value: unknown): { images: string[]; invalid: number } => {
   return { images, invalid: parts.length - images.length };
 };
 
-/** يطابق التصنيف المكتوب (اسم أو معرّف) بتصنيفات المتجر */
+/**
+ * يطابق التصنيف المكتوب (اسم أو معرّف) بتصنيفات المتجر.
+ *
+ * عمود `categories` في ملف زد قد يحمل أكثر من تصنيف («شواحن، إكسسوارات»): نجرّب
+ * النص كاملاً أولاً (فاسمٌ فيه «/» يبقى يطابق)، ثم كل جزءٍ بترتيبه، ونأخذ أول ما
+ * يطابق تصنيفاً في المتجر.
+ */
 const matchCategory = (
   value: unknown,
   categories: Category[],
 ): string | null => {
-  const wanted = normalizeHeader(value);
-  if (!wanted) return null;
+  const whole = String(value ?? "");
+  const candidates = [whole, ...whole.split(/[,،|/;]/)]
+    .map(normalizeHeader)
+    .filter(Boolean);
 
-  const found = categories.find(
-    (category) =>
-      normalizeHeader(category.id) === wanted ||
-      normalizeHeader(category.name) === wanted ||
-      normalizeHeader(category.nameEn) === wanted,
-  );
+  for (const wanted of candidates) {
+    const found = categories.find(
+      (category) =>
+        normalizeHeader(category.id) === wanted ||
+        normalizeHeader(category.name) === wanted ||
+        normalizeHeader(category.nameEn) === wanted,
+    );
+    if (found) return found.id;
+  }
 
-  return found ? found.id : null;
+  return null;
 };
 
 /**
@@ -228,10 +281,16 @@ export function parseSupplierRows(
     if (price === null) errors.push("السعر مفقود أو غير رقمي");
     else if (price <= 0) errors.push("السعر يجب أن يكون أكبر من صفر");
 
-    let stock = toNumber(cell("stock"));
-    if (stock === null) {
+    const rawStock = cell("stock");
+    let stock = toNumber(rawStock);
+    if (stock === null && isUnlimitedWord(rawStock)) {
+      stock = UNLIMITED_STOCK;
+      warnings.push(`كمية غير محدودة — سجّلناها ${UNLIMITED_STOCK}`);
+    } else if (stock === null) {
       stock = 0;
-      if (headerMap.stock !== undefined) warnings.push("الكمية فارغة — اعتبرناها صفر");
+      const shown = toText(rawStock, 30);
+      if (shown) warnings.push(`الكمية «${shown}» ليست رقماً — اعتبرناها صفر، فلن يُباع المنتج`);
+      else if (headerMap.stock !== undefined) warnings.push("الكمية فارغة — اعتبرناها صفر، فلن يُباع المنتج");
     } else if (stock < 0) {
       errors.push("الكمية لا تقبل قيمة سالبة");
     }
