@@ -601,16 +601,23 @@ const AssistantPanel = () => {
         <div className="assistant-settings">
           <label>
             <span>النموذج</span>
-            <select
-              value={settings.model}
-              onChange={(e) => patchSettings({ model: e.target.value })}
-            >
-              {Object.keys(MODEL_LABELS).map((id) => (
-                <option key={id} value={id}>
-                  {MODEL_LABELS[id]}
-                </option>
-              ))}
-            </select>
+            {settings.modelLocked ? (
+              // مقفول بكلمة سر: يتغيّر من صفحة الإعدادات وحدها
+              <span title="مقفول بكلمة سر — يتغيّر من صفحة الإعدادات">
+                {MODEL_LABELS[settings.model] || settings.model} 🔒
+              </span>
+            ) : (
+              <select
+                value={settings.model}
+                onChange={(e) => patchSettings({ model: e.target.value })}
+              >
+                {Object.keys(MODEL_LABELS).map((id) => (
+                  <option key={id} value={id}>
+                    {MODEL_LABELS[id]}
+                  </option>
+                ))}
+              </select>
+            )}
           </label>
 
           <label>

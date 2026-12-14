@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import * as admin from "firebase-admin";
 import * as functions from "firebase-functions";
+import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { cut, riyadhToday, stripLinks, untrusted } from "./assistantHelpers";
 import {
   MAX_IMAGE_DAILY_CAP,
@@ -74,7 +75,8 @@ import {
 const db = () => admin.firestore();
 
 const SETTINGS_DOC = "settings/ai";
-const DEFAULT_MODEL = "claude-opus-5-5";
+// الأرخص: المالك طلبه، ونموذجٌ مفقودٌ أو غير معروف في المستند يرجع إليه لا إلى الأغلى
+const DEFAULT_MODEL = "claude-haiku-5-5";
 const DEFAULT_EFFORT = "low";
 
 const ALLOWED_MODELS = [
@@ -91,6 +93,19 @@ const pickModel = (value: unknown): string => {
   const model = String(value || "");
   return ALLOWED_MODELS.indexOf(model) >= 0 ? model : DEFAULT_MODEL;
 };
+
+// قفل النموذج ونموذجه المقفول في مجموعةٍ بلا قاعدة: settings/ai يكتبه أي مشرف
+// من المتصفح مباشرةً (firestore.rules)، فقفلٌ فيه يُمحى من الكونسول، ونموذجٌ
+// يُقرأ منه يتغيّر من حوله. ما دام القفل قائماً فنموذجه هو الذي يعمل.
+const LOCK_DOC = "assistantModelLock/current";
+
+const readModelLock = async (): Promise<Dict | null> => {
+  const snap = await db().doc(LOCK_DOC).get();
+  return snap.exists ? ((snap.data() || {}) as Dict) : null;
+};
+
+const effectiveModel = (settings: Dict, lock: Dict | null): string =>
+  pickModel(lock ? lock.model : settings.assistantModel);
 
 const MAX_ROUNDS = 6;
 const MAX_TOOL_CALLS = 12;
@@ -940,7 +955,10 @@ interface AssistantSettings {
 }
 
 const loadSettings = async (): Promise<AssistantSettings> => {
-  const snap = await db().doc(SETTINGS_DOC).get();
+  const [snap, lock] = await Promise.all([
+    db().doc(SETTINGS_DOC).get(),
+    readModelLock(),
+  ]);
   const d = (snap.data() || {}) as Dict;
   const key = String(d.anthropicApiKey || process.env.ANTHROPIC_API_KEY || "");
 
@@ -957,7 +975,7 @@ const loadSettings = async (): Promise<AssistantSettings> => {
 
   return {
     apiKey: key,
-    model: pickModel(d.assistantModel),
+    model: effectiveModel(d, lock),
     effort,
     dailyTokenCap: Number(d.assistantDailyTokenCap) || 400000,
     enabled: d.assistantEnabled !== false,
@@ -1640,6 +1658,67 @@ export const assistantChat = functions
     }
   });
 
+// ==================== قفل النموذج ====================
+// النموذج أكبر بندٍ في الكلفة، ولوحة التحكم يفتحها أكثر من مشرف: المالك يقفله
+// بكلمة سر. تُحفظ بصمة scrypt بملحٍ عشوائي في LOCK_DOC مع النموذج المقفول، ولا
+// تعود للمتصفح، ولا يُكتب النص نفسه في أي مكان. كل محاولةٍ بكلمة سر تُحجز في
+// assistantLockFails/{uid} قبل التحقق — فالمتوازية تُعدّ كلها — وخمسٌ خاطئة توقف
+// ذلك المشرف ربع ساعة.
+const LOCK_MIN = 6;
+const LOCK_MAX = 64;
+const LOCK_FAILS_MAX = 5;
+const LOCK_FAILS_WINDOW_MS = 15 * 60 * 1000;
+
+type ModelLock = { salt: string; hash: string };
+
+const hashLockPassword = (password: string, salt: string): string =>
+  scryptSync(password, salt, 32).toString("hex");
+
+/** قفلٌ تالف يبقى قفلاً: لا يفتحه شيء، ويُحذف من الكونسول */
+const lockOf = (l: Dict | null): ModelLock | null =>
+  l ? { salt: String(l.salt || ""), hash: String(l.hash || "") } : null;
+
+const lockMatches = (lock: ModelLock, password: string): boolean => {
+  if (!lock.salt || !/^[0-9a-f]{64}$/.test(lock.hash)) return false;
+  const given = Buffer.from(hashLockPassword(password, lock.salt), "hex");
+  const want = Buffer.from(lock.hash, "hex");
+  return given.length === want.length && timingSafeEqual(given, want);
+};
+
+const checkLockPassword = async (
+  uid: string,
+  lock: ModelLock,
+  given: unknown,
+): Promise<void> => {
+  const password = typeof given === "string" ? given : "";
+  // بلا كلمة سر: لا تُحسب محاولة — الواجهة أرسلت الحفظ قبل أن يكتبها
+  if (!password) {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "الموديل مقفول بكلمة سر — اكتبها لتغييره",
+    );
+  }
+  const ref = db().doc(`assistantLockFails/${uid}`);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const f = (snap.data() || {}) as Dict;
+    const now = Date.now();
+    const recent = now - (Number(f.firstAt) || 0) < LOCK_FAILS_WINDOW_MS;
+    const count = recent ? Number(f.count) || 0 : 0;
+    if (count >= LOCK_FAILS_MAX) {
+      throw new functions.https.HttpsError(
+        "resource-exhausted",
+        "محاولات خاطئة كثيرة — جرّب بعد ربع ساعة",
+      );
+    }
+    tx.set(ref, { count: count + 1, firstAt: recent ? Number(f.firstAt) : now });
+  });
+  if (password.length > LOCK_MAX || !lockMatches(lock, password)) {
+    throw new functions.https.HttpsError("permission-denied", "كلمة السر غير صحيحة");
+  }
+  await ref.delete();
+};
+
 // ==================== إعدادات المساعد ====================
 // منفصلة عن إعدادات الترجمة في index.ts رغم أنها نفس المستند: تلك
 // تحفظ المفتاح، وهذه تضبط النموذج والسقف. تُقرأ وتُكتب من ترس لوحة
@@ -1649,10 +1728,11 @@ export const assistantGetSettings = functions.https.onCall(
     const uid = await requireAdmin(context.auth ?? undefined);
 
     try {
-      const [settingsSnap, usageSnap, storeImagesSnap] = await Promise.all([
+      const [settingsSnap, usageSnap, storeImagesSnap, lockDoc] = await Promise.all([
         db().doc(SETTINGS_DOC).get(),
         usageRef(uid).get(),
         storeImageUsageRef().get(),
+        readModelLock(),
       ]);
 
       const d = (settingsSnap.data() || {}) as Dict;
@@ -1665,7 +1745,9 @@ export const assistantGetSettings = functions.https.onCall(
 
       return {
         hasApiKey: Boolean(d.anthropicApiKey),
-        model: pickModel(d.assistantModel),
+        model: effectiveModel(d, lockDoc),
+        // القفل وحده، لا بصمته ولا ملحه
+        modelLocked: lockDoc !== null,
         effort: String(d.assistantEffort || DEFAULT_EFFORT),
         enabled: d.assistantEnabled !== false,
         dailyTokenCap: cap,
@@ -1700,6 +1782,18 @@ export const assistantSaveSettings = functions.https.onCall(
         assistantUpdatedBy: uid,
       };
 
+      // القفل يُقرأ قبل أي كتابة: نموذجٌ مقفول لا يتغيّر إلا بكلمة السر، والحفظ كله يُرفض معه
+      const [savedSnap, lockDoc] = await Promise.all([
+        db().doc(SETTINGS_DOC).get(),
+        readModelLock(),
+      ]);
+      const saved = (savedSnap.data() || {}) as Dict;
+      const lock = lockOf(lockDoc);
+      const current = effectiveModel(saved, lockDoc);
+      // ما يُكتب في مستند القفل: نموذجه، أو قفلٌ جديد، أو حذفه
+      let lockWrite: Dict | "delete" | null = null;
+      let message = "تم حفظ إعدادات المساعد";
+
       if (data?.model != null) {
         const model = String(data.model);
         if (ALLOWED_MODELS.indexOf(model) < 0) {
@@ -1708,7 +1802,48 @@ export const assistantSaveSettings = functions.https.onCall(
             "نموذج غير مدعوم",
           );
         }
+        // إعادة حفظ النموذج الحالي ليست تغييراً
+        if (lock && model !== current) {
+          await checkLockPassword(uid, lock, data.modelPassword);
+          lockWrite = { model };
+        }
         patch.assistantModel = model;
+      }
+
+      if (data?.modelLock != null) {
+        const ml = (typeof data.modelLock === "object" ? data.modelLock : {}) as Dict;
+        const action = String(ml.action || "");
+        if (action === "set") {
+          const password = typeof ml.password === "string" ? ml.password : "";
+          if (password.length < LOCK_MIN || password.length > LOCK_MAX) {
+            throw new functions.https.HttpsError(
+              "invalid-argument",
+              `كلمة السر من ${LOCK_MIN} إلى ${LOCK_MAX} حرفاً`,
+            );
+          }
+          // تغيير كلمة سرٍّ قائمة يحتاج القديمة
+          if (lock) await checkLockPassword(uid, lock, ml.current);
+          const salt = randomBytes(16).toString("hex");
+          lockWrite = {
+            salt,
+            hash: hashLockPassword(password, salt),
+            // يُقفل على النموذج الحاضر، أو على الذي يُحفظ معه في هذا الطلب
+            model: typeof patch.assistantModel === "string" ? patch.assistantModel : current,
+            setBy: uid,
+            setAt: admin.firestore.FieldValue.serverTimestamp(),
+          };
+          message = "تم قفل الموديل بكلمة السر";
+        } else if (action === "clear") {
+          if (lock) {
+            await checkLockPassword(uid, lock, ml.current);
+            lockWrite = "delete";
+            // يبقى على النموذج المقفول، لا على ما كُتب في settings/ai أثناء القفل
+            if (typeof patch.assistantModel !== "string") patch.assistantModel = current;
+          }
+          message = "تم فتح قفل الموديل";
+        } else {
+          throw new functions.https.HttpsError("invalid-argument", "إجراء قفل غير معروف");
+        }
       }
 
       if (data?.effort != null) {
@@ -1749,9 +1884,26 @@ export const assistantSaveSettings = functions.https.onCall(
         patch.imageDailyCap = n;
       }
 
-      await db().doc(SETTINGS_DOC).set(patch, { merge: true });
+      // معاً أو لا شيء: نموذجٌ في settings/ai بلا قفله، أو قفلٌ بلا نموذجه، يكذب على الشاشة.
+      // والقفل يجب أن يبقى الذي تحقّقنا منه: لو فتحه مشرفٌ آخر أثناء هذا الحفظ لأعاد
+      // { model } وحده قفلاً بلا بصمة لا يفتحه شيء، ولو قفله لتغيّر النموذج بلا كلمة سر.
+      const write = lockWrite;
+      const seenHash = lockDoc ? String(lockDoc.hash || "") : null;
+      await db().runTransaction(async (tx) => {
+        const fresh = await tx.get(db().doc(LOCK_DOC));
+        const freshHash = fresh.exists ? String((fresh.data() || {}).hash || "") : null;
+        if (freshHash !== seenHash) {
+          throw new functions.https.HttpsError(
+            "aborted",
+            "تغيّر قفل الموديل أثناء الحفظ — أعد المحاولة",
+          );
+        }
+        tx.set(db().doc(SETTINGS_DOC), patch, { merge: true });
+        if (write === "delete") tx.delete(db().doc(LOCK_DOC));
+        else if (write) tx.set(db().doc(LOCK_DOC), write, { merge: true });
+      });
 
-      return { success: true, message: "تم حفظ إعدادات المساعد" };
+      return { success: true, message };
     } catch (error) {
       return fail(error);
     }

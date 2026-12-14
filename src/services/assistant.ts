@@ -176,6 +176,8 @@ export interface AssistantSettings {
   effort: string;
   enabled: boolean;
   dailyTokenCap: number;
+  /** النموذج مقفول بكلمة سر: لا يتغيّر إلا بها (البصمة لا تعود أبداً) */
+  modelLocked: boolean;
   /** خدمة تحسين الصور: المفتاح لا يعود كاملاً أبداً */
   hasImageKey: boolean;
   /** pixian | photoroom */
@@ -204,6 +206,10 @@ export async function getAssistantSettings(): Promise<AssistantSettings> {
 
 export async function saveAssistantSettings(patch: {
   model?: string;
+  /** مع model حين يكون مقفولاً */
+  modelPassword?: string;
+  /** set: قفلٌ جديد (current إن كان مقفولاً) — clear: فتحه بـcurrent */
+  modelLock?: { action: "set" | "clear"; password?: string; current?: string };
   effort?: string;
   enabled?: boolean;
   dailyTokenCap?: number;

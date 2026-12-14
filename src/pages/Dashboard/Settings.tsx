@@ -191,6 +191,12 @@ const Settings: React.FC = () => {
     null
   );
   const [assistantMsg, setAssistantMsg] = useState("");
+  // قفل الموديل: كلمة السر تُكتب هنا وتذهب للخادم وحده، ولا تُحفظ في المتصفح
+  const [lockPw, setLockPw] = useState("");
+  const [newLockPw, setNewLockPw] = useState("");
+  const [newLockPw2, setNewLockPw2] = useState("");
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockMsg, setLockMsg] = useState("");
   const [assistantLoadError, setAssistantLoadError] = useState("");
   // مسوّدة السقف: تُحفظ عند الخروج من الحقل أو Enter، لا مع كل ضغطة
   const [capDraft, setCapDraft] = useState<string | null>(null);
@@ -354,6 +360,52 @@ const Settings: React.FC = () => {
       imageDailyCap: cfg.imageDailyCap,
     };
     setAssistantCfg(cfg);
+  };
+
+  // الموديل المقفول يُرسل مع كلمة السر، ولا يتغيّر في الشاشة إلا بعد قبول الخادم
+  const changeLockedModel = async (model: string) => {
+    if (!assistantCfg || lockBusy) return;
+    setLockBusy(true);
+    setLockMsg("");
+    try {
+      await saveAssistantSettings({ model, modelPassword: lockPw });
+      assistantConfirmed.current.model = model;
+      setAssistantCfg((cur) => (cur ? { ...cur, model } : cur));
+      setLockMsg("تم تغيير الموديل ✓");
+    } catch (error) {
+      setLockMsg(error instanceof Error ? error.message : "تعذّر تغيير الموديل");
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const saveModelLock = async (action: "set" | "clear") => {
+    if (!assistantCfg || lockBusy) return;
+    if (action === "set" && newLockPw !== newLockPw2) {
+      setLockMsg("كلمتا السر غير متطابقتين");
+      return;
+    }
+    setLockBusy(true);
+    setLockMsg("");
+    try {
+      const res = await saveAssistantSettings({
+        modelLock:
+          action === "set"
+            ? { action, password: newLockPw }
+            : { action, current: lockPw },
+      });
+      setAssistantCfg((cur) =>
+        cur ? { ...cur, modelLocked: action === "set" } : cur
+      );
+      setNewLockPw("");
+      setNewLockPw2("");
+      setLockPw("");
+      setLockMsg(res.message);
+    } catch (error) {
+      setLockMsg(error instanceof Error ? error.message : "تعذّر حفظ القفل");
+    } finally {
+      setLockBusy(false);
+    }
   };
 
   const reloadAssistant = async () => {
@@ -1898,11 +1950,18 @@ const Settings: React.FC = () => {
                   ) : (
                     <>
                       <div className="form-group">
-                        <label>النموذج</label>
+                        <label>
+                          النموذج{assistantCfg.modelLocked ? " 🔒 مقفول" : ""}
+                        </label>
                         <select
                           value={assistantCfg.model}
+                          disabled={
+                            assistantCfg.modelLocked && (!lockPw || lockBusy)
+                          }
                           onChange={(e) =>
-                            patchAssistant({ model: e.target.value })
+                            assistantCfg.modelLocked
+                              ? changeLockedModel(e.target.value)
+                              : patchAssistant({ model: e.target.value })
                           }
                         >
                           {Object.keys(MODEL_LABELS).map((id) => (
@@ -1911,6 +1970,59 @@ const Settings: React.FC = () => {
                             </option>
                           ))}
                         </select>
+                        {assistantCfg.modelLocked ? (
+                          <>
+                            <input
+                              type="password"
+                              autoComplete="current-password"
+                              placeholder="كلمة سر الموديل"
+                              value={lockPw}
+                              onChange={(e) => setLockPw(e.target.value)}
+                            />
+                            <p className="settings-hint">
+                              اكتب كلمة السر ثم اختر الموديل، أو شيل القفل.
+                            </p>
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              disabled={!lockPw || lockBusy}
+                              onClick={() => saveModelLock("clear")}
+                            >
+                              شيل القفل
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              placeholder="كلمة سر لقفل الموديل (6 أحرف على الأقل)"
+                              value={newLockPw}
+                              onChange={(e) => setNewLockPw(e.target.value)}
+                            />
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              placeholder="أعد كتابة كلمة السر"
+                              value={newLockPw2}
+                              onChange={(e) => setNewLockPw2(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              disabled={
+                                newLockPw.length < 6 || !newLockPw2 || lockBusy
+                              }
+                              onClick={() => saveModelLock("set")}
+                            >
+                              اقفل الموديل
+                            </button>
+                            <p className="settings-hint">
+                              بعد القفل ما يتغيّر الموديل إلا بكلمة السر.
+                            </p>
+                          </>
+                        )}
+                        {lockMsg && <p className="settings-hint">{lockMsg}</p>}
                       </div>
 
                       <div className="form-group">
