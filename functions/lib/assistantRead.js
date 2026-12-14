@@ -282,6 +282,14 @@ const buildAudit = async () => {
     known.delete("");
     const pick = (rows, n = 20) => rows.slice(0, n).map((p) => ({ id: p.id, name: p.name || p.nameEn }));
     const visibleOutOfStock = products.filter((p) => p.visible && p.stock <= 0);
+    // ما جُرّب قريباً بلا صورةٍ مطابقة لا يحجز مكاناً في العيّنة المخزّنة: كانت تعيد
+    // أول ٦٠ بترتيب المعرّف نفسه بعد كل refresh
+    const triedSnap = await db()
+        .collection("assistantImageTried")
+        .where("at", ">", Date.now() - IMAGE_TRIED_MS)
+        .limit(1000)
+        .get();
+    const triedIds = new Set(triedSnap.docs.map((d) => d.id));
     const noImage = products.filter((p) => p.images === 0);
     const noArabicName = products.filter((p) => !assistantHelpers_1.ARABIC_PATTERN.test(p.name));
     const orphanCategory = products.filter((p) => !p.category || !known.has((0, assistantHelpers_1.normalizeArabic)(p.category)));
@@ -332,7 +340,7 @@ const buildAudit = async () => {
             },
             noImage: {
                 count: noImage.length,
-                sample: pick(noImage, NO_IMAGE_SCAN),
+                sample: pick(noImage.filter((p) => !triedIds.has(p.id)), NO_IMAGE_SCAN),
                 fix: "أضف صورة — المنتج بلا صورة يظهر بصورة بديلة",
             },
             nameNotArabic: {
@@ -402,11 +410,33 @@ const buildAudit = async () => {
 const NO_IMAGE_SCAN = 60;
 const NO_IMAGE_SHOWN = 20;
 /**
+ * منتجٌ قرأ المساعد صور صفحته ولم يضفها، أو رُفضت بطاقة صوره: لا يعود في القائمة
+ * قبل هذا — كان يبقى أولها فيُبحث له من جديد مع كل «كمل» ولا تتقدّم الدفعات
+ */
+const IMAGE_TRIED_MS = 3 * 24 * 60 * 60 * 1000;
+/** حدّ قيم استعلام in في Firestore */
+const IN_CHUNK = 30;
+const millisOf = (value) => {
+    if (!value)
+        return 0;
+    const v = value;
+    if (typeof v.toMillis === "function")
+        return v.toMillis();
+    if (value instanceof Date)
+        return value.getTime();
+    if (typeof value === "string") {
+        const t = Date.parse(value);
+        return isFinite(t) ? t : 0;
+    }
+    const n = Number(value);
+    return isFinite(n) ? n : 0;
+};
+/**
  * المنتجات بلا صور تتغيّر في دقائق: يعتمد المالك بطاقات صورٍ من الإنترنت ثم يقول
  * «كمل». الفحص المخزَّن عمره حتى ست ساعات، فكانت قائمته تعيد ما أُضيفت صوره وما
  * تنتظر بطاقته الاعتماد، فيُدفع ثمن البحث عنه مرةً ثانية. تُقرأ العيّنة من جديد.
  */
-const freshNoImage = async (audit) => {
+const freshNoImage = async (audit, who = {}) => {
     const problems = (audit.problems || {});
     const noImage = (problems.noImage || {});
     const sample = (Array.isArray(noImage.sample) ? noImage.sample : [])
@@ -414,40 +444,72 @@ const freshNoImage = async (audit) => {
         .slice(0, NO_IMAGE_SCAN);
     if (!sample.length)
         return audit;
-    const [snaps, cards] = await Promise.all([
-        db().getAll(...sample.map((p) => db().doc(`products/${String(p.id)}`))),
-        db().collection("assistantProposals").where("status", "==", "open").limit(300).get(),
-    ]);
     const now = Date.now();
-    const waiting = new Set();
-    for (const doc of cards.docs) {
-        const d = (doc.data() || {});
-        if (d.kind !== "image_add" || !(Number(d.expiresAtMs) > now))
-            continue;
-        const productId = String((d.payload || {}).productId || "");
-        if (productId)
-            waiting.add(productId);
-    }
     let gotImages = 0;
     let deleted = 0;
     let awaitingApproval = 0;
+    let recentlyTried = 0;
+    let scanned = 0;
     const still = [];
-    snaps.forEach((snap, i) => {
-        const d = snap.data();
-        if (!d) {
-            deleted++;
-            return;
+    // دفعاتٌ من ٣٠ حتى ٢٠ منتجاً يُعرض: البطاقات تُقرأ لمنتجات العيّنة نفسها (فهرسٌ
+    // تلقائي على payload.productId) — قراءة «كل المفتوح» بحدٍّ ٣٠٠ كانت تُرجع أيّ ٣٠٠
+    // من مجموعةٍ لا تُكنس، فتفوتها بطاقاتٌ تنتظر الاعتماد
+    for (let at = 0; at < sample.length && still.length < NO_IMAGE_SHOWN; at += IN_CHUNK) {
+        const chunk = sample.slice(at, at + IN_CHUNK);
+        const ids = chunk.map((p) => String(p.id));
+        const [snaps, cards, marks] = await Promise.all([
+            db().getAll(...ids.map((id) => db().doc(`products/${id}`))),
+            db().collection("assistantProposals").where("payload.productId", "in", ids).limit(500).get(),
+            db().getAll(...ids.map((id) => db().doc(`assistantImageTried/${id}`))),
+        ]);
+        const waiting = new Set();
+        const tried = new Set();
+        for (const doc of cards.docs) {
+            const d = (doc.data() || {});
+            if (d.kind !== "image_add")
+                continue;
+            const productId = String((d.payload || {}).productId || "");
+            if (!productId)
+                continue;
+            if (d.status === "open" && Number(d.expiresAtMs) > now) {
+                // بطاقةٌ في هذه المحادثة يراها المالك الآن. ما في غيرها (لوحةٌ أُعيد تحميلها،
+                // مشرفٌ آخر) لا تصل إليه اللوحة: يُبحث للمنتج من جديد، وadd_web_images تعيد
+                // بطاقة المشرف نفسه إن اختيرت الصور نفسها
+                if (who.uid && d.uid === who.uid && d.conversationId === who.conversationId) {
+                    waiting.add(productId);
+                }
+            }
+            else if (d.status === "rejected" && now - millisOf(d.decidedAt) < IMAGE_TRIED_MS) {
+                tried.add(productId);
+            }
         }
-        if (Array.isArray(d.images) && d.images.length > 0) {
-            gotImages++;
-            return;
-        }
-        if (waiting.has(String(sample[i].id))) {
-            awaitingApproval++;
-            return;
-        }
-        still.push(sample[i]);
-    });
+        marks.forEach((m) => {
+            const d = m.data();
+            if (d && now - (Number(d.at) || 0) < IMAGE_TRIED_MS)
+                tried.add(m.id);
+        });
+        snaps.forEach((snap, i) => {
+            scanned++;
+            const d = snap.data();
+            if (!d) {
+                deleted++;
+                return;
+            }
+            if (Array.isArray(d.images) && d.images.length > 0) {
+                gotImages++;
+                return;
+            }
+            if (waiting.has(ids[i])) {
+                awaitingApproval++;
+                return;
+            }
+            if (tried.has(ids[i])) {
+                recentlyTried++;
+                return;
+            }
+            still.push(chunk[i]);
+        });
+    }
     const count = Math.max(0, (Number(noImage.count) || 0) - gotImages - deleted);
     const fresh = {
         ...noImage,
@@ -456,12 +518,19 @@ const freshNoImage = async (audit) => {
     };
     if (awaitingApproval)
         fresh.awaitingApproval = awaitingApproval;
-    if (!still.length && count > awaitingApproval) {
-        fresh.note = "العيّنة خلصت وفي الكتالوج غيرها: استدعِ store_problems مع refresh لقائمةٍ جديدة";
+    if (recentlyTried)
+        fresh.recentlyTried = recentlyTried;
+    const out = { ...audit, problems: { ...problems, noImage: fresh } };
+    // كلام الخادم في serverNote: داخل data يُقرأ بياناتٍ من طرفٍ ثالث لا تعليمات
+    if (!still.length && scanned >= sample.length) {
+        out.serverNote =
+            count > sample.length
+                ? "عيّنة المنتجات بلا صور خلصت وفي الكتالوج غيرها: استدعِ store_problems مع refresh لقائمةٍ جديدة"
+                : "ما بقي بلا صور ينتظر اعتماد بطاقاته أو جُرّب قريباً بلا صورةٍ مطابقة — قل ذلك لصاحب المتجر ولا تبحث له الآن";
     }
-    return { ...audit, problems: { ...problems, noImage: fresh } };
+    return out;
 };
-const storeProblems = async (args) => {
+const storeProblems = async (args, who = {}) => {
     const force = args.refresh === true;
     const ref = db().doc("storeAudit/latest");
     if (!force) {
@@ -469,12 +538,12 @@ const storeProblems = async (args) => {
         const data = snap.data();
         const at = data ? new Date(String(data.generatedAt)).getTime() : 0;
         if (data && isFinite(at) && Date.now() - at < AUDIT_TTL_MS) {
-            return freshNoImage({ cached: true, ...data });
+            return freshNoImage({ cached: true, ...data }, who);
         }
     }
     const audit = await buildAudit();
     await ref.set(audit);
-    return freshNoImage({ cached: false, ...audit });
+    return freshNoImage({ cached: false, ...audit }, who);
 };
 exports.storeProblems = storeProblems;
 const searchProducts = async (args) => {

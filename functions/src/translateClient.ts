@@ -10,6 +10,9 @@ import * as admin from "firebase-admin";
 
 const SETTINGS_DOC = "settings/ai";
 
+// أرخص موديل: ترجمة أسماء قصيرة لا تحتاج أكثر، وثمن الدفعة يكاد لا يُذكر
+const TRANSLATE_MODEL = "claude-haiku-5-5";
+
 // حجم الدفعة — أسماء المنتجات قصيرة، فدفعة ٢٥ تبقى ضمن حدود مريحة
 export const TRANSLATE_BATCH_SIZE = 25;
 
@@ -88,6 +91,22 @@ const OUTPUT_SCHEMA = {
 } as const;
 
 /**
+ * المخطّط يُرسَل في output_config.format (الشكل الحالي للمخرجات المهيكلة؛ output_format
+ * القديم مُهمَل). أنواع الـ SDK المثبّتة لا تعرف format بعد، فيمرّ عبر متغيّر لا كائن حرفي.
+ */
+const OUTPUT_CONFIG = {
+  effort: "medium" as const,
+  format: { type: "json_schema" as const, schema: OUTPUT_SCHEMA },
+};
+
+/** نصّ JSON، ولو أحاطه النموذج بسياج ```json */
+const parseJsonText = (text: string): unknown => {
+  const t = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(t);
+  return JSON.parse(fenced ? fenced[1] : t);
+};
+
+/**
  * ترجمة دفعة منتجات في طلب واحد.
  * يُرجع فقط العناصر التي نجحت ترجمتها.
  */
@@ -107,14 +126,14 @@ export async function translateBatch(
     }),
   }));
 
-  // نستخدم مساحة beta لأن نسخة الـ SDK الحالية تُعرّف المخرجات المهيكلة هناك.
-  // المخطّط يضمن رجوع JSON صالح بدل نص حر نحاول تحليله.
+  // مساحة beta لأن output_config معرّف فيها في نسخة الـ SDK الحالية.
+  // المخطّط يضمن رجوع JSON صالح بدل نص حر نحاول تحليله. التفكير يُحسب من
+  // max_tokens، فيبقى الحدّ واسعاً.
   const response = await client.beta.messages.create({
-    model: "claude-opus-5",
+    model: TRANSLATE_MODEL,
     max_tokens: 16000,
     system: SYSTEM_PROMPT,
-    output_config: { effort: "medium" },
-    output_format: { type: "json_schema", schema: OUTPUT_SCHEMA },
+    output_config: OUTPUT_CONFIG,
     messages: [
       {
         role: "user",
@@ -130,6 +149,9 @@ export async function translateBatch(
   if (response.stop_reason === "refusal") {
     throw new Error("رفض النموذج ترجمة هذه الدفعة");
   }
+  if (response.stop_reason === "max_tokens") {
+    throw new Error("رد الترجمة انقطع لطوله — لم يُحفظ شيء من هذه الدفعة");
+  }
 
   const textBlock = response.content.find((b) => b.type === "text");
   if (!textBlock || textBlock.type !== "text") {
@@ -138,17 +160,22 @@ export async function translateBatch(
 
   let parsed: { translations?: TranslatedItem[] };
   try {
-    parsed = JSON.parse(textBlock.text);
+    parsed = parseJsonText(textBlock.text) as { translations?: TranslatedItem[] };
   } catch {
     throw new Error("رد الترجمة ليس JSON صالحاً");
   }
 
-  const results = parsed.translations || [];
+  const results = Array.isArray(parsed?.translations) ? parsed.translations : [];
 
   // نتحقق أن كل معرّف مُرجَع يخصّ فعلاً منتجاً في الدفعة
   const validIds = new Set(items.map((i) => i.id));
   return results.filter(
-    (r) => r.id && validIds.has(r.id) && r.name && r.name.trim().length > 0
+    (r) =>
+      r &&
+      typeof r.id === "string" &&
+      validIds.has(r.id) &&
+      typeof r.name === "string" &&
+      r.name.trim().length > 0
   );
 }
 
@@ -160,9 +187,11 @@ export async function testConnection(
     const key = apiKey || (await getApiKey());
     const client = new Anthropic({ apiKey: key });
 
+    // بلا تفكير: الحدّ ١٦ رمزاً، والتفكير يُحسب منه
     await client.messages.create({
-      model: "claude-opus-5",
+      model: TRANSLATE_MODEL,
       max_tokens: 16,
+      thinking: { type: "disabled" },
       messages: [{ role: "user", content: "قل: تم" }],
     });
 

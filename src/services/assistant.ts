@@ -214,10 +214,11 @@ export async function saveAssistantSettings(patch: {
   enabled?: boolean;
   dailyTokenCap?: number;
   imageDailyCap?: number;
-}): Promise<{ success: boolean; message: string }> {
+}): Promise<{ success: boolean; message: string; model?: string; modelLocked?: boolean }> {
   const fn = httpsCallable(functions, "assistantSaveSettings");
   const result = await fn(patch);
-  return result.data as { success: boolean; message: string };
+  // model وmodelLocked: الحال بعد الحفظ كما قرأها الخادم
+  return result.data as { success: boolean; message: string; model?: string; modelLocked?: boolean };
 }
 
 export interface ImageKeyInput {

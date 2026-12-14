@@ -362,15 +362,31 @@ const Settings: React.FC = () => {
     setAssistantCfg(cfg);
   };
 
-  // الموديل المقفول يُرسل مع كلمة السر، ولا يتغيّر في الشاشة إلا بعد قبول الخادم
+  // ما قاله الخادم بعد الحفظ: الموديل وهل هو مقفول
+  const applyLockState = (res: { model?: string; modelLocked?: boolean }) => {
+    if (typeof res.model === "string") assistantConfirmed.current.model = res.model;
+    setAssistantCfg((cur) =>
+      cur
+        ? {
+          ...cur,
+          ...(typeof res.model === "string" ? { model: res.model } : {}),
+          ...(typeof res.modelLocked === "boolean" ? { modelLocked: res.modelLocked } : {}),
+        }
+        : cur
+    );
+  };
+
+  // الموديل المقفول يُرسل مع كلمة السر، ولا يتغيّر في الشاشة إلا بعد قبول الخادم.
+  // وكلمة السر تُمسح بعده: بقاؤها في الحقل يُبقي القفل مفتوحاً لمن يجلس بعده
   const changeLockedModel = async (model: string) => {
     if (!assistantCfg || lockBusy) return;
     setLockBusy(true);
     setLockMsg("");
     try {
-      await saveAssistantSettings({ model, modelPassword: lockPw });
-      assistantConfirmed.current.model = model;
-      setAssistantCfg((cur) => (cur ? { ...cur, model } : cur));
+      await assistantSaveChain.current;
+      const res = await saveAssistantSettings({ model, modelPassword: lockPw });
+      applyLockState({ model, ...res });
+      setLockPw("");
       setLockMsg("تم تغيير الموديل ✓");
     } catch (error) {
       setLockMsg(error instanceof Error ? error.message : "تعذّر تغيير الموديل");
@@ -388,15 +404,18 @@ const Settings: React.FC = () => {
     setLockBusy(true);
     setLockMsg("");
     try {
-      const res = await saveAssistantSettings({
-        modelLock:
-          action === "set"
-            ? { action, password: newLockPw }
-            : { action, current: lockPw },
-      });
-      setAssistantCfg((cur) =>
-        cur ? { ...cur, modelLocked: action === "set" } : cur
+      // حفظٌ سابق للموديل يصل أولاً، ثم يُقفل الموديل الظاهر في الشاشة نفسه — بلا
+      // model كان الخادم يقفل ما في الإعدادات ساعتها، ولو غيّره مشرفٌ آخر للتوّ
+      await assistantSaveChain.current;
+      const res = await saveAssistantSettings(
+        action === "set"
+          ? {
+            model: assistantCfg.model,
+            modelLock: { action, password: newLockPw },
+          }
+          : { modelLock: { action, current: lockPw } }
       );
+      applyLockState({ modelLocked: action === "set", ...res });
       setNewLockPw("");
       setNewLockPw2("");
       setLockPw("");
@@ -481,6 +500,10 @@ const Settings: React.FC = () => {
       const message =
         error instanceof Error ? error.message : "تعذّر حفظ إعدادات المساعد";
       if (!opts.quiet) setAssistantMsg(message);
+      // قُفل الموديل من مكانٍ آخر بعد تحميل الصفحة: يُعاد التحميل فيظهر حقل كلمة السر
+      if ((error as { code?: string } | null)?.code === "functions/permission-denied") {
+        void reloadAssistant();
+      }
       return { ok: false, message };
     } finally {
       assistantInFlight.current--;
@@ -1956,7 +1979,7 @@ const Settings: React.FC = () => {
                         <select
                           value={assistantCfg.model}
                           disabled={
-                            assistantCfg.modelLocked && (!lockPw || lockBusy)
+                            lockBusy || (assistantCfg.modelLocked && !lockPw)
                           }
                           onChange={(e) =>
                             assistantCfg.modelLocked
@@ -1996,7 +2019,7 @@ const Settings: React.FC = () => {
                             <input
                               type="password"
                               autoComplete="new-password"
-                              placeholder="كلمة سر لقفل الموديل (6 أحرف على الأقل)"
+                              placeholder="كلمة سر لقفل الموديل (8 أحرف على الأقل)"
                               value={newLockPw}
                               onChange={(e) => setNewLockPw(e.target.value)}
                             />
@@ -2011,7 +2034,7 @@ const Settings: React.FC = () => {
                               type="button"
                               className="btn btn-outline"
                               disabled={
-                                newLockPw.length < 6 || !newLockPw2 || lockBusy
+                                newLockPw.length < 8 || !newLockPw2 || lockBusy
                               }
                               onClick={() => saveModelLock("set")}
                             >

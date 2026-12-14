@@ -519,7 +519,7 @@ const AssistantPanel = () => {
       }
 
       await saveAssistantSettings(payload);
-    } catch {
+    } catch (e) {
       // الإرجاع ضروري: لو بقيت القائمة تعرض "الأرخص — Haiku" والمحفوظ
       // أوبس، حُسب كل سؤال بأربعين ضعف السعر والمالك يظن أنه وفّر.
       //
@@ -534,7 +534,12 @@ const AssistantPanel = () => {
         }
         return reverted as unknown as AssistantSettings;
       });
-      setError("تعذّر حفظ الإعدادات — بقي الإعداد السابق");
+      // رسالة الخادم («الموديل مقفول بكلمة سر…») بدل عبارةٍ عامة، والإعدادات من جديد:
+      // القفل ربما وُضع بعد فتح اللوحة
+      setError(errorText(e, "تعذّر حفظ الإعدادات — بقي الإعداد السابق"));
+      getAssistantSettings()
+        .then(setSettings)
+        .catch(() => undefined);
     }
   };
 
@@ -580,7 +585,15 @@ const AssistantPanel = () => {
           )}
           <button
             type="button"
-            onClick={() => setShowSettings((v) => !v)}
+            onClick={() => {
+              // اللوحة تبقى مفتوحة بين الصفحات: الترس يقرأ القفل والموديل من جديد
+              if (!showSettings) {
+                getAssistantSettings()
+                  .then(setSettings)
+                  .catch(() => undefined);
+              }
+              setShowSettings((v) => !v);
+            }}
             title="إعدادات المساعد"
             aria-label="إعدادات المساعد"
           >
