@@ -280,7 +280,7 @@ const buildAudit = async () => {
         known.add((0, assistantHelpers_1.normalizeArabic)(d.nameEn));
     }
     known.delete("");
-    const pick = (rows) => rows.slice(0, 20).map((p) => ({ id: p.id, name: p.name || p.nameEn }));
+    const pick = (rows, n = 20) => rows.slice(0, n).map((p) => ({ id: p.id, name: p.name || p.nameEn }));
     const visibleOutOfStock = products.filter((p) => p.visible && p.stock <= 0);
     const noImage = products.filter((p) => p.images === 0);
     const noArabicName = products.filter((p) => !assistantHelpers_1.ARABIC_PATTERN.test(p.name));
@@ -332,7 +332,7 @@ const buildAudit = async () => {
             },
             noImage: {
                 count: noImage.length,
-                sample: pick(noImage),
+                sample: pick(noImage, NO_IMAGE_SCAN),
                 fix: "أضف صورة — المنتج بلا صورة يظهر بصورة بديلة",
             },
             nameNotArabic: {
@@ -398,6 +398,69 @@ const buildAudit = async () => {
         },
     };
 };
+/** ما يُخزَّن من المنتجات بلا صور، ليبقى منها ما يُعرض بعد تصفيتها عند القراءة */
+const NO_IMAGE_SCAN = 60;
+const NO_IMAGE_SHOWN = 20;
+/**
+ * المنتجات بلا صور تتغيّر في دقائق: يعتمد المالك بطاقات صورٍ من الإنترنت ثم يقول
+ * «كمل». الفحص المخزَّن عمره حتى ست ساعات، فكانت قائمته تعيد ما أُضيفت صوره وما
+ * تنتظر بطاقته الاعتماد، فيُدفع ثمن البحث عنه مرةً ثانية. تُقرأ العيّنة من جديد.
+ */
+const freshNoImage = async (audit) => {
+    const problems = (audit.problems || {});
+    const noImage = (problems.noImage || {});
+    const sample = (Array.isArray(noImage.sample) ? noImage.sample : [])
+        .filter((p) => /^[^/]{1,700}$/.test(String((p || {}).id || "")))
+        .slice(0, NO_IMAGE_SCAN);
+    if (!sample.length)
+        return audit;
+    const [snaps, cards] = await Promise.all([
+        db().getAll(...sample.map((p) => db().doc(`products/${String(p.id)}`))),
+        db().collection("assistantProposals").where("status", "==", "open").limit(300).get(),
+    ]);
+    const now = Date.now();
+    const waiting = new Set();
+    for (const doc of cards.docs) {
+        const d = (doc.data() || {});
+        if (d.kind !== "image_add" || !(Number(d.expiresAtMs) > now))
+            continue;
+        const productId = String((d.payload || {}).productId || "");
+        if (productId)
+            waiting.add(productId);
+    }
+    let gotImages = 0;
+    let deleted = 0;
+    let awaitingApproval = 0;
+    const still = [];
+    snaps.forEach((snap, i) => {
+        const d = snap.data();
+        if (!d) {
+            deleted++;
+            return;
+        }
+        if (Array.isArray(d.images) && d.images.length > 0) {
+            gotImages++;
+            return;
+        }
+        if (waiting.has(String(sample[i].id))) {
+            awaitingApproval++;
+            return;
+        }
+        still.push(sample[i]);
+    });
+    const count = Math.max(0, (Number(noImage.count) || 0) - gotImages - deleted);
+    const fresh = {
+        ...noImage,
+        count,
+        sample: still.slice(0, NO_IMAGE_SHOWN),
+    };
+    if (awaitingApproval)
+        fresh.awaitingApproval = awaitingApproval;
+    if (!still.length && count > awaitingApproval) {
+        fresh.note = "العيّنة خلصت وفي الكتالوج غيرها: استدعِ store_problems مع refresh لقائمةٍ جديدة";
+    }
+    return { ...audit, problems: { ...problems, noImage: fresh } };
+};
 const storeProblems = async (args) => {
     const force = args.refresh === true;
     const ref = db().doc("storeAudit/latest");
@@ -406,12 +469,12 @@ const storeProblems = async (args) => {
         const data = snap.data();
         const at = data ? new Date(String(data.generatedAt)).getTime() : 0;
         if (data && isFinite(at) && Date.now() - at < AUDIT_TTL_MS) {
-            return { cached: true, ...data };
+            return freshNoImage({ cached: true, ...data });
         }
     }
     const audit = await buildAudit();
     await ref.set(audit);
-    return { cached: false, ...audit };
+    return freshNoImage({ cached: false, ...audit });
 };
 exports.storeProblems = storeProblems;
 const searchProducts = async (args) => {

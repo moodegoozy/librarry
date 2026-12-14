@@ -336,8 +336,8 @@ const buildAudit = async (): Promise<Dict> => {
   }
   known.delete("");
 
-  const pick = (rows: ProductRow[]) =>
-    rows.slice(0, 20).map((p) => ({ id: p.id, name: p.name || p.nameEn }));
+  const pick = (rows: ProductRow[], n = 20) =>
+    rows.slice(0, n).map((p) => ({ id: p.id, name: p.name || p.nameEn }));
 
   const visibleOutOfStock = products.filter((p) => p.visible && p.stock <= 0);
   const noImage = products.filter((p) => p.images === 0);
@@ -405,7 +405,7 @@ const buildAudit = async (): Promise<Dict> => {
       },
       noImage: {
         count: noImage.length,
-        sample: pick(noImage),
+        sample: pick(noImage, NO_IMAGE_SCAN),
         fix: "أضف صورة — المنتج بلا صورة يظهر بصورة بديلة",
       },
       nameNotArabic: {
@@ -472,6 +472,71 @@ const buildAudit = async (): Promise<Dict> => {
   };
 };
 
+/** ما يُخزَّن من المنتجات بلا صور، ليبقى منها ما يُعرض بعد تصفيتها عند القراءة */
+const NO_IMAGE_SCAN = 60;
+const NO_IMAGE_SHOWN = 20;
+
+/**
+ * المنتجات بلا صور تتغيّر في دقائق: يعتمد المالك بطاقات صورٍ من الإنترنت ثم يقول
+ * «كمل». الفحص المخزَّن عمره حتى ست ساعات، فكانت قائمته تعيد ما أُضيفت صوره وما
+ * تنتظر بطاقته الاعتماد، فيُدفع ثمن البحث عنه مرةً ثانية. تُقرأ العيّنة من جديد.
+ */
+const freshNoImage = async (audit: Dict): Promise<Dict> => {
+  const problems = (audit.problems || {}) as Dict;
+  const noImage = (problems.noImage || {}) as Dict;
+  const sample = (Array.isArray(noImage.sample) ? noImage.sample : [])
+    .filter((p: unknown) => /^[^/]{1,700}$/.test(String(((p || {}) as Dict).id || "")))
+    .slice(0, NO_IMAGE_SCAN) as Dict[];
+  if (!sample.length) return audit;
+
+  const [snaps, cards] = await Promise.all([
+    db().getAll(...sample.map((p) => db().doc(`products/${String(p.id)}`))),
+    db().collection("assistantProposals").where("status", "==", "open").limit(300).get(),
+  ]);
+
+  const now = Date.now();
+  const waiting = new Set<string>();
+  for (const doc of cards.docs) {
+    const d = (doc.data() || {}) as Dict;
+    if (d.kind !== "image_add" || !(Number(d.expiresAtMs) > now)) continue;
+    const productId = String(((d.payload || {}) as Dict).productId || "");
+    if (productId) waiting.add(productId);
+  }
+
+  let gotImages = 0;
+  let deleted = 0;
+  let awaitingApproval = 0;
+  const still: Dict[] = [];
+  snaps.forEach((snap, i) => {
+    const d = snap.data() as Dict | undefined;
+    if (!d) {
+      deleted++;
+      return;
+    }
+    if (Array.isArray(d.images) && d.images.length > 0) {
+      gotImages++;
+      return;
+    }
+    if (waiting.has(String(sample[i].id))) {
+      awaitingApproval++;
+      return;
+    }
+    still.push(sample[i]);
+  });
+
+  const count = Math.max(0, (Number(noImage.count) || 0) - gotImages - deleted);
+  const fresh: Dict = {
+    ...noImage,
+    count,
+    sample: still.slice(0, NO_IMAGE_SHOWN),
+  };
+  if (awaitingApproval) fresh.awaitingApproval = awaitingApproval;
+  if (!still.length && count > awaitingApproval) {
+    fresh.note = "العيّنة خلصت وفي الكتالوج غيرها: استدعِ store_problems مع refresh لقائمةٍ جديدة";
+  }
+  return { ...audit, problems: { ...problems, noImage: fresh } };
+};
+
 export const storeProblems = async (args: Dict): Promise<Dict> => {
   const force = args.refresh === true;
   const ref = db().doc("storeAudit/latest");
@@ -482,13 +547,13 @@ export const storeProblems = async (args: Dict): Promise<Dict> => {
     const at = data ? new Date(String(data.generatedAt)).getTime() : 0;
 
     if (data && isFinite(at) && Date.now() - at < AUDIT_TTL_MS) {
-      return { cached: true, ...data };
+      return freshNoImage({ cached: true, ...data });
     }
   }
 
   const audit = await buildAudit();
   await ref.set(audit);
-  return { cached: false, ...audit };
+  return freshNoImage({ cached: false, ...audit });
 };
 
 export const searchProducts = async (args: Dict): Promise<Dict> => {
